@@ -83,7 +83,6 @@ import { ContextAppendMessage } from '@moonshot-ai/agent-core-v2/agent/contextMe
 import type { PromptOrigin } from '@moonshot-ai/agent-core-v2/agent/contextMemory/types';
 import { historyEntryFromContext } from '@moonshot-ai/agent-core-v2/agent/loop/history';
 import type { ConversationItem, ConversationTurnsPage } from '../src/protocol/conversation';
-import { TurnStarted } from '@moonshot-ai/agent-core-v2/agent/loop/turnEvents';
 import { EnvironmentSetBinding } from '@moonshot-ai/agent-core-v2/agent/environmentBinding/environmentBindingOps';
 import { sessionWarningsResponseSchema } from '@moonshot-ai/agent-core-v2/app/sessionLegacy/sessionProtocol';
 import { encodeWorkDirKey } from '@moonshot-ai/agent-core-v2/_base/utils/workdir-slug';
@@ -138,9 +137,11 @@ interface PageWire {
 
 function goalContinuationStarts(events: readonly Event2<any>[]): readonly Event2<any>[] {
   return events.filter((event) => {
-    if (event.type !== 'turn.started') return false;
-    const { origin } = event as TurnStarted;
-    return origin.kind === 'system_trigger' && origin.name === 'goal_continuation';
+    if (event.type !== CoreLoopEvent.type) return false;
+    const inner = (event as CoreLoopEvent).event;
+    if (inner.type !== 'turn.started') return false;
+    const origin = inner.message?.attributes?.origin as PromptOrigin | undefined;
+    return origin?.kind === 'system_trigger' && origin.name === 'goal_continuation';
   });
 }
 
@@ -1999,7 +2000,10 @@ describe('server-v2 /api/v1/sessions', () => {
     const rig = await createBlockedGoalRig();
     try {
       rig.eventBus.publish(
-        new TurnStarted({ agentId: 'main', turnId: 999, origin: { kind: 'user' } }),
+        new CoreLoopEvent({
+          agentId: 'main',
+          event: { type: 'step.started', turnId: 999, step: 1, stepId: 'step-999' },
+        }),
       );
       await postJson<SessionWire>(`/api/v1/sessions/${rig.id}/profile`, {
         agent_config: { goal_control: 'resume' },
