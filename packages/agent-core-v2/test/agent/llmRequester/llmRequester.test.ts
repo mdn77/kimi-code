@@ -335,7 +335,7 @@ describe('LLMRequester service migration coverage', () => {
           content: [{ type: 'text', text }],
           attributes: { origin: { kind: 'user' } },
         });
-        expect((await childLoop.promptHandle(id)!.completion).state).toBe('completed');
+        expect((await childLoop.waitPrompt(id, 'settled')).state).toBe('completed');
       };
       await runChildTurn('child first turn');
       await runChildTurn('child second turn');

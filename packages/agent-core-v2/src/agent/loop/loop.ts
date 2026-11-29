@@ -182,10 +182,12 @@ export type PromptState =
   | 'cancelled'
   | 'blocked';
 
+export type TerminalPromptState = Extract<PromptState, 'completed' | 'failed' | 'cancelled' | 'blocked'>;
+
 export interface PromptCompletion {
   readonly promptId: string;
   readonly result: TurnResult | undefined;
-  readonly state: Extract<PromptState, 'completed' | 'failed' | 'cancelled' | 'blocked'>;
+  readonly state: TerminalPromptState;
 }
 
 export interface PromptSnapshot {
@@ -194,11 +196,19 @@ export interface PromptSnapshot {
   readonly createdAt: string;
   readonly state: PromptState;
   readonly message: ContextMessage;
+  readonly turnId?: number;
+  readonly result?: TurnResult;
 }
 
-export interface PromptHandle extends PromptSnapshot {
-  readonly launched: Promise<Turn | undefined>;
-  readonly completion: Promise<PromptCompletion>;
+export interface PromptLaunchOutcome {
+  readonly snapshot: PromptSnapshot;
+  readonly turn?: Turn;
+}
+
+export type PromptWaitMode = 'launched' | 'completed' | 'settled' | 'launched-or-completed';
+
+export interface PromptWaitOptions {
+  readonly signal?: AbortSignal;
 }
 
 export interface PromptPayload {
@@ -342,7 +352,16 @@ export interface IAgentLoopService extends EffectiveProfileReader {
 
   flushReminders(): void;
 
-  promptHandle(id: string): PromptHandle | undefined;
+  promptSnapshot(id: string): PromptSnapshot | undefined;
+
+  waitPrompt(id: string, mode: 'launched', options?: PromptWaitOptions): Promise<Turn | undefined>;
+  waitPrompt(id: string, mode: 'completed' | 'settled', options?: PromptWaitOptions): Promise<PromptCompletion>;
+  waitPrompt(id: string, mode: 'launched-or-completed', options?: PromptWaitOptions): Promise<PromptLaunchOutcome>;
+  waitPrompt(
+    id: string,
+    mode: PromptWaitMode,
+    options?: PromptWaitOptions,
+  ): Promise<Turn | PromptCompletion | PromptLaunchOutcome | undefined>;
 
   registerLoopErrorHandler(
     handler: LoopErrorHandler,
