@@ -490,7 +490,14 @@ describe('AgentLifecycleService', () => {
       }),
       cancel: loopCancel,
       settled: loopSettled,
-      tryAcquireQuiescence: vi.fn(() => ({ dispose: vi.fn() })),
+      loop: { tryAcquireHold: vi.fn(() => ({ dispose: vi.fn() })) },
+      tryAcquireHold: vi.fn(() => ({ dispose: vi.fn() })),
+      quiesceAndClose: vi.fn(async (options) => {
+        for (const promptId of [...loopPendingPromptIds]) loopCancel({ promptId }, options?.reason);
+        loopCancel(undefined, options?.reason);
+        await loopSettled();
+        await loopStub.close();
+      }),
       close: vi.fn(() => closePromise ??= (async () => {
         for (const handler of ix.get(IAgentToolExecutorService).handlers()) {
           await handler.stop('Session closed');

@@ -1046,7 +1046,7 @@ async function quiesceSessionAgents(
     for (const loop of loops) {
       let guard: { dispose(): void } | undefined;
       try {
-        guard = loop.tryAcquireQuiescence();
+        guard = loop.tryAcquireHold('quiescence');
       } catch {
         continue;
       }
