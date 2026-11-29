@@ -1,3 +1,6 @@
+import { createControlledPromise } from '@antfu/utils';
+import type { LoopEmitted } from '@moonshot-ai/core/loop/index';
+
 import { APIProviderRateLimitError, isProviderRateLimitError } from '#/provider-catalog/errors';
 
 import { linkAbortSignal, userCancellationReason } from '#/_base/utils/abort';
@@ -7,6 +10,7 @@ import { codePointBoundaryStart } from '#/_base/text/code-points';
 import { IEventBus } from '#/app/event/eventBus';
 import type { ContextMessage, PromptOrigin } from '#/agent/contextMemory/types';
 import { IAgentTaskService } from '#/agent/task/task';
+import { TaskTerminatedNotice } from '#/agent/task/taskOps';
 import { Error2, ErrorCodes, toKimiErrorPayload, type KimiErrorPayload } from '#/errors';
 import {
   IAgentLoopService,
@@ -14,7 +18,7 @@ import {
   type Turn,
   type TurnResult,
 } from '#/agent/loop/loop';
-import { onCoreLoopEvent } from '#/agent/loop/coreLoopEvent';
+import { CoreLoopEvent, onCoreLoopEvent } from '#/agent/loop/coreLoopEvent';
 import { agentContextOf } from '#/agent/scopeContext/scopeContext';
 import { ISessionUsageService } from '#/session/usage/sessionUsage';
 
@@ -90,7 +94,7 @@ async function awaitRun(
   options: RunAgentTurnOptions,
 ): Promise<AgentRunCompletion> {
   const loop = target.accessor.get(IAgentLoopService);
-  return awaitRunCompletion(target, loop, turn.result, options);
+  return awaitRunCompletion(target, loop, turn.result, options, turn.id);
 }
 
 async function awaitRunCompletion(
@@ -98,59 +102,198 @@ async function awaitRunCompletion(
   loop: IAgentLoopService,
   initialResult: Promise<TurnResult | undefined>,
   options: RunAgentTurnOptions,
+  initialTurnId?: number,
 ): Promise<AgentRunCompletion> {
-  const tasks = target.accessor.get(IAgentTaskService);
-  const controller = new AbortController();
-  const unlink = linkAbortSignal(options.signal, controller);
-  let abortCleanup: Promise<void> | undefined;
-  const onAbort = (): void => {
-    const reason = controller.signal.reason ?? userCancellationReason();
-    loop.cancel(undefined, reason);
-    abortCleanup ??= stopChildTasks(tasks, loop, reason);
-  };
-  controller.signal.addEventListener('abort', onAbort, { once: true });
-  try {
-    if (controller.signal.aborted) onAbort();
-    const first = await initialResult;
-    if (first === undefined) throw new Error2(ErrorCodes.INTERNAL, 'Agent turn could not be started');
-    if (controller.signal.aborted) await abortCleanup;
-    let lastResult = await awaitQuiescent(tasks, loop);
-    if (controller.signal.aborted) {
-      const reason = controller.signal.reason ?? userCancellationReason();
-      await abortCleanup;
-      await stopChildTasks(tasks, loop, reason);
-      lastResult = await awaitQuiescent(tasks, loop);
-      controller.signal.throwIfAborted();
-    }
-    const initial = classifyTurnResult(first);
-    const result = classifyTurnResult(lastResult ?? initial);
-    const summary = latestAssistantText(loop.history());
-    const stopReason = result.stopReason;
-    if (summary.trim().length === 0) {
-      throw new Error2(
-        ErrorCodes.AGENT_NO_FINAL_MESSAGE,
-        noFinalMessageError(stopReason),
-        stopReason === undefined ? undefined : { details: { stopReason } },
-      );
-    }
-    const usage = target.accessor.get(ISessionUsageService)?.status(agentContextOf(target)).total;
-    return { summary, usage, stopReason };
-  } finally {
-    controller.signal.removeEventListener('abort', onAbort);
-    unlink();
-    if (controller.signal.aborted) onAbort();
-  }
+  return new SubagentRunLifecycle(target, loop, options.signal, initialTurnId).run(initialResult);
 }
 
-async function awaitQuiescent(
-  tasks: IAgentTaskService,
-  loop: IAgentLoopService,
-): Promise<TurnResult | undefined> {
-  for (;;) {
-    const result = await loop.settled();
-    const active = tasks.list(true);
-    if (active.length === 0) return result;
-    await Promise.all(active.map((task) => tasks.wait(task.taskId)));
+type RunPhase = 'launching' | 'running' | 'waiting_background' | 'terminal';
+
+class SubagentRunLifecycle {
+  private readonly tasks: IAgentTaskService;
+  private readonly controller = new AbortController();
+  private readonly unlink: () => void;
+  private readonly subscriptions: IDisposable[] = [];
+  private quiescence = createControlledPromise<TurnResult | undefined>();
+  private phase: RunPhase = 'launching';
+  private followUpPending = false;
+  private observedTurnId: number | undefined;
+  private abortCleanup: Promise<void> | undefined;
+  private settling = false;
+  private disposed = false;
+
+  constructor(
+    private readonly target: IAgentScopeHandle,
+    private readonly loop: IAgentLoopService,
+    signal: AbortSignal,
+    private readonly initialTurnId?: number,
+  ) {
+    this.tasks = target.accessor.get(IAgentTaskService);
+    const bus = target.accessor.get(IEventBus);
+    void this.quiescence.catch(() => {});
+    this.unlink = linkAbortSignal(signal, this.controller);
+    this.subscriptions.push(
+      bus.subscribe(CoreLoopEvent, (envelope) => this.onLoopEvent(envelope.event)),
+      bus.subscribe(TaskTerminatedNotice, () => this.onTasksChanged()),
+      this.tasks.onDidChangeTask(() => this.onTasksChanged()),
+    );
+    this.controller.signal.addEventListener('abort', this.onAbort, { once: true });
+    if (this.controller.signal.aborted) this.onAbort();
+  }
+
+  async run(initialResult: Promise<TurnResult | undefined>): Promise<AgentRunCompletion> {
+    try {
+      const first = await initialResult;
+      if (first === undefined) {
+        throw new Error2(ErrorCodes.INTERNAL, 'Agent turn could not be started');
+      }
+      if (this.controller.signal.aborted) await this.abortCleanup;
+      let lastResult = await this.waitQuiescent();
+      if (this.controller.signal.aborted) {
+        const reason = this.controller.signal.reason ?? userCancellationReason();
+        await this.abortCleanup;
+        await stopChildTasks(this.tasks, this.loop, reason);
+        lastResult = await this.waitQuiescent();
+        this.controller.signal.throwIfAborted();
+      }
+      const initial = classifyTurnResult(first);
+      const result = classifyTurnResult(lastResult ?? initial);
+      const summary = latestAssistantText(this.loop.history());
+      const stopReason = result.stopReason;
+      if (summary.trim().length === 0) {
+        throw new Error2(
+          ErrorCodes.AGENT_NO_FINAL_MESSAGE,
+          noFinalMessageError(stopReason),
+          stopReason === undefined ? undefined : { details: { stopReason } },
+        );
+      }
+      const usage = this.target.accessor.get(ISessionUsageService)?.status(agentContextOf(this.target)).total;
+      return { summary, usage, stopReason };
+    } finally {
+      this.dispose();
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.controller.signal.removeEventListener('abort', this.onAbort);
+    this.unlink();
+    for (const subscription of this.subscriptions.splice(0)) subscription.dispose();
+    if (this.controller.signal.aborted) this.onAbort();
+  }
+
+  private readonly onAbort = (): void => {
+    const reason = this.controller.signal.reason ?? userCancellationReason();
+    this.loop.cancel(undefined, reason);
+    this.abortCleanup ??= stopChildTasks(this.tasks, this.loop, reason);
+  };
+
+  private onLoopEvent(event: LoopEmitted): void {
+    if (this.disposed || this.phase === 'terminal') return;
+    if (event.type === 'turn.started' || event.type === 'step.started') {
+      this.observedTurnId ??= event.turnId;
+      if (event.turnId === this.initialTurnId || event.turnId === this.observedTurnId) return;
+      this.followUpPending = true;
+      if (this.phase !== 'launching') this.phase = 'running';
+      return;
+    }
+    if (event.type === 'turn.resumed' || event.type === 'prompt.submitted' || event.type === 'prompt.notified') {
+      this.followUpPending = true;
+      if (this.phase !== 'launching') this.phase = 'running';
+      return;
+    }
+    if (event.type === 'turn.ended') {
+      this.followUpPending = event.continuation === 'turn' || this.hasActiveOrQueuedFollowUp();
+      this.evaluatePhase();
+      return;
+    }
+    if (event.type !== 'prompt.canceled' || !event.canceled) return;
+    this.followUpPending = event.startingTurnId !== undefined
+      ? this.loop.snapshot().queue.length > 0
+      : this.hasActiveOrQueuedFollowUp();
+    this.evaluatePhase();
+  }
+
+  private onTasksChanged(): void {
+    if (this.disposed || this.phase === 'terminal' || this.phase === 'launching') return;
+    if (!this.hasActiveOrQueuedFollowUp()) this.followUpPending = false;
+    this.evaluatePhase();
+  }
+
+  private hasActiveOrQueuedFollowUp(): boolean {
+    const snapshot = this.loop.snapshot();
+    if (snapshot.queue.length > 0) return true;
+    const activeId = snapshot.activeTurnId;
+    if (activeId === undefined || activeId === this.initialTurnId || activeId === this.observedTurnId) {
+      return false;
+    }
+    return snapshot.state === 'running';
+  }
+
+  private evaluatePhase(): void {
+    if (this.disposed || this.phase === 'terminal' || this.phase === 'launching') return;
+    if (this.followUpPending) {
+      this.phase = 'running';
+      return;
+    }
+    if (this.tasks.list(true).length > 0) {
+      this.phase = 'waiting_background';
+      return;
+    }
+    this.requestSettle();
+  }
+
+  private waitQuiescent(): Promise<TurnResult | undefined> {
+    if (this.phase === 'terminal' && !this.controller.signal.aborted) {
+      return this.quiescence;
+    }
+    if (this.phase === 'terminal') {
+      this.quiescence = createControlledPromise<TurnResult | undefined>();
+      void this.quiescence.catch(() => {});
+    }
+    if (this.phase === 'launching') this.followUpPending = this.hasActiveOrQueuedFollowUp();
+    else if (this.hasActiveOrQueuedFollowUp()) this.followUpPending = true;
+    this.phase = 'running';
+    this.evaluatePhase();
+    return this.quiescence;
+  }
+
+  private requestSettle(): void {
+    if (this.settling || this.followUpPending) return;
+    if (this.tasks.list(true).length > 0) {
+      this.phase = 'waiting_background';
+      return;
+    }
+    this.settling = true;
+    void this.settleLoop();
+  }
+
+  private async settleLoop(): Promise<void> {
+    try {
+      const result = await this.loop.settled();
+      this.onLoopSettled(result);
+    } catch (error) {
+      if (this.disposed || this.phase === 'terminal') return;
+      this.phase = 'terminal';
+      this.quiescence.reject(toRunError(error));
+    }
+  }
+
+  private onLoopSettled(result: TurnResult | undefined): void {
+    this.settling = false;
+    if (this.disposed || this.phase === 'terminal') return;
+    if (this.hasActiveOrQueuedFollowUp()) this.followUpPending = true;
+    if (this.followUpPending) {
+      this.phase = 'running';
+      return;
+    }
+    if (this.tasks.list(true).length > 0) {
+      this.phase = 'waiting_background';
+      return;
+    }
+    this.phase = 'terminal';
+    this.quiescence.resolve(result);
   }
 }
 
