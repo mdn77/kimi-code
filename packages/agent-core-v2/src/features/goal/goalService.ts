@@ -22,7 +22,6 @@ import {
   IAgentLoopService,
   type AfterStepContext,
   type BeforeStepContext,
-  type Turn,
 } from '#/agent/loop/loop';
 import {
   lastUserMessage,
@@ -188,7 +187,6 @@ export interface GoalRuntimeState {
 interface PendingContinuation {
   readonly promptId: string;
   readonly goalId: string;
-  turn?: Turn;
   turnId?: number;
 }
 
@@ -777,7 +775,6 @@ function launchContinuationTurn(context: GoalOperationContext, goalId: string, s
   const pending: PendingContinuation = { promptId: id, goalId };
   context.effects.pendingContinuation = pending;
   void handle.launched.then((launchedTurn) => {
-    pending.turn = launchedTurn;
     pending.turnId = launchedTurn?.id;
   }).catch(() => undefined);
   void handle.completion.finally(() => {
@@ -816,14 +813,12 @@ function cancelPendingContinuation(context: GoalOperationContext,
   const pending = context.effects.pendingContinuation;
   if (preserveLiveContinuation && pending?.turnId === context.effects.liveTurnId) return;
   context.effects.pendingContinuation = undefined;
+  if (pending === undefined) return;
   const cancellation = reason ?? abortError('Goal continuation cancelled');
-  const cancelled = pending?.turn?.cancel(cancellation) ?? false;
-  if (pending !== undefined && !cancelled) {
-    context.runtime.get(IAgentLoopService).cancel(
-      pending.turnId !== undefined ? { turnId: pending.turnId } : { promptId: pending.promptId },
-      cancellation,
-    );
-  }
+  context.runtime.get(IAgentLoopService).cancel(
+    pending.turnId !== undefined ? { turnId: pending.turnId } : { promptId: pending.promptId },
+    cancellation,
+  );
 }
 
 function normalizeAfterReplay(context: GoalOperationContext): void {
