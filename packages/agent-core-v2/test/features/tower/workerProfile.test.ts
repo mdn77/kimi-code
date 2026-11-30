@@ -11,7 +11,7 @@ function builtinProfile(name: string) {
 }
 
 describe('tower-worker profile', () => {
-  it('gives tower-worker the coder tools (minus Agent, AgentSwarm, and NotifyUser) plus the seven shared tower tools', () => {
+  it('gives tower-worker the coder tools (minus Agent, AgentSwarm, and NotifyUser) plus TowerExec and its worker sandbox ops', () => {
     const coder = builtinProfile('coder');
     const tools = TOWER_WORKER_PROFILE_DEF.tools ?? [];
 
@@ -23,6 +23,7 @@ describe('tower-worker profile', () => {
     expect(tools).not.toContain('AgentSwarm');
     expect(tools).not.toContain('NotifyUser');
     for (const name of [
+      'TowerExec',
       'TowerComplete',
       'TowerSend',
       'TowerInbox',

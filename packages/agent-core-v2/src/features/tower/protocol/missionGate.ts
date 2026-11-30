@@ -176,15 +176,15 @@ export function evaluateMissionGate(input: TowerMissionGateInput): TowerMissionG
     return block(
       'stale-base',
       mission.kind === 'artifact'
-        ? `${mission.branch} is behind base "${state.base}" — the base moved after this branch spawned, so merging now could land artifacts that were never produced or accepted against the current base; run TowerRebase(mission="${mission.id}") first (it rebases in the mission worktree and refuses while the worker is mid-turn or the worktree is dirty), then have the worker run TowerComplete with the current report and key_artifacts at the rebased tip, present that new request and record fresh artifact acceptance of the entire tip immediately when the user has asked for the merge, otherwise only after explicit user approval — and retry the merge`
-        : `${mission.branch} is behind base "${state.base}" — the base moved after this branch spawned, so merging now could land code that was never built or reviewed against the current base; run TowerRebase(mission="${mission.id}") first (it rebases in the mission worktree, refuses while the worker is mid-turn or the worktree is dirty, and a conflict-free rebase waives the re-review), then retry the merge`,
+        ? `${mission.branch} is behind base "${state.base}" — the base moved after this branch spawned, so merging now could land artifacts that were never produced or accepted against the current base; run tower.rebase({ mission: "${mission.id}" }) first (it rebases in the mission worktree and refuses while the worker is mid-turn or the worktree is dirty), then have the worker run tower.complete with the current report and key_artifacts at the rebased tip, present that new request and record fresh artifact acceptance of the entire tip immediately when the user has asked for the merge, otherwise only after explicit user approval — and retry the merge`
+        : `${mission.branch} is behind base "${state.base}" — the base moved after this branch spawned, so merging now could land code that was never built or reviewed against the current base; run tower.rebase({ mission: "${mission.id}" }) first (it rebases in the mission worktree, refuses while the worker is mid-turn or the worktree is dirty, and a conflict-free rebase waives the re-review), then retry the merge`,
     );
   }
   if (selectedReview === undefined) {
     return block(
       'no-review',
       mission.kind === 'artifact'
-        ? `${mission.branch} is waiting for artifact acceptance — present the key artifacts and explain that approval covers the entire committed tip, then record acceptance with TowerReview(status="clean", merge="merge") immediately when the user has asked for the merge, otherwise only after explicit user approval; an independent reviewer is not required`
+        ? `${mission.branch} is waiting for artifact acceptance — present the key artifacts and explain that approval covers the entire committed tip, then record acceptance with tower.review({ status: "clean", merge: "merge", ... }) immediately when the user has asked for the merge, otherwise only after explicit user approval; an independent reviewer is not required`
         : `${mission.branch} has no review — assign a reviewer first`,
     );
   }
@@ -194,7 +194,7 @@ export function evaluateMissionGate(input: TowerMissionGateInput): TowerMissionG
   ) {
     return block(
       'no-review',
-      `${mission.branch} is still waiting for mission-matching artifact acceptance recorded by reviewer=tower — the latest applicable review by ${selectedReview.reviewer} cannot substitute for it; present the key artifacts and the whole-tip approval scope, and record TowerReview immediately when the user has asked for the merge, otherwise only after explicit user approval`,
+      `${mission.branch} is still waiting for mission-matching artifact acceptance recorded by reviewer=tower — the latest applicable review by ${selectedReview.reviewer} cannot substitute for it; present the key artifacts and the whole-tip approval scope, and record tower.review immediately when the user has asked for the merge, otherwise only after explicit user approval`,
     );
   }
   if (selectedReview.merge === 'hold') {
@@ -226,7 +226,7 @@ export function evaluateMissionGate(input: TowerMissionGateInput): TowerMissionG
     return block(
       'tip-moved',
       mission.kind === 'artifact'
-        ? `${mission.branch} moved since the artifact acceptance (accepted ${selectedReview.reviewedCommit.slice(0, 7)}, tip ${branch.tip.slice(0, 7)}) — have the worker run TowerComplete with the current report and key_artifacts at the moved tip, present that new request and record fresh artifact acceptance of the entire tip immediately when the user has asked for the merge, otherwise only after explicit user approval — and retry the merge; rebase never waives artifact acceptance`
+        ? `${mission.branch} moved since the artifact acceptance (accepted ${selectedReview.reviewedCommit.slice(0, 7)}, tip ${branch.tip.slice(0, 7)}) — have the worker run tower.complete with the current report and key_artifacts at the moved tip, present that new request and record fresh artifact acceptance of the entire tip immediately when the user has asked for the merge, otherwise only after explicit user approval — and retry the merge; rebase never waives artifact acceptance`
         : `${mission.branch} moved since the clean review (reviewed ${selectedReview.reviewedCommit.slice(0, 7)}, tip ${branch.tip.slice(0, 7)}) — re-review required`,
     );
   }
@@ -259,7 +259,7 @@ export function evaluateMissionGate(input: TowerMissionGateInput): TowerMissionG
   if (outOfScope.length > 0) {
     return block(
       'out-of-scope',
-      `${mission.branch} changed files outside mission ${mission.id} scope (${mission.scope.join(', ')}): ${outOfScope.join(', ')} — the tower must widen the mission scope (TowerMission scope patch) or revert those changes`,
+      `${mission.branch} changed files outside mission ${mission.id} scope (${mission.scope.join(', ')}): ${outOfScope.join(', ')} — the tower must widen the mission scope (tower.mission scope patch) or revert those changes`,
     );
   }
   if (observations.checkedOutBranch !== state.base) {
@@ -267,7 +267,7 @@ export function evaluateMissionGate(input: TowerMissionGateInput): TowerMissionG
       'base-mismatch',
       observations.checkedOutBranch === undefined
         ? `the main checkout is in a detached HEAD state — check out the recorded base branch "${state.base}" before merging; nothing was merged`
-        : `the main checkout is on "${observations.checkedOutBranch}", not the recorded base "${state.base}" — switch it back (\`git checkout ${state.base}\`) and retry, or when development has moved to "${observations.checkedOutBranch}", re-anchor the workspace to it first (/tower ${observations.checkedOutBranch}, or TowerInit with base="${observations.checkedOutBranch}"); nothing was merged`,
+        : `the main checkout is on "${observations.checkedOutBranch}", not the recorded base "${state.base}" — switch it back (\`git checkout ${state.base}\`) and retry, or when development has moved to "${observations.checkedOutBranch}", re-anchor the workspace to it first (/tower ${observations.checkedOutBranch}, or tower.init({ base: "${observations.checkedOutBranch}" })); nothing was merged`,
     );
   }
   const dirty = new Set(observations.baseDirtyFiles);

@@ -6,17 +6,26 @@ import { promisify } from 'node:util';
 
 import { describe, expect, it, vi, type TestContext } from 'vitest';
 
+import { IInstantiationService } from '#/_base/di/instantiation';
+import { ServiceCollection } from '#/_base/di/serviceCollection';
+import { toDisposable } from '#/_base/di/lifecycle';
+import { IAgentLoopService } from '#/agent/loop/loop';
 import { IAgentScopeContext } from '#/agent/scopeContext/scopeContext';
 import { IAgentToolApprovalService } from '#/agent/toolApproval/toolApproval';
+import { IAgentToolPolicyService } from '#/agent/toolPolicy/toolPolicy';
+import { IAgentToolExecutorService } from '#/agent/toolExecutor/toolExecutor';
 import { IAgentToolRegistryService } from '#/agent/toolRegistry/toolRegistry';
+import { IAgentToolSelectService } from '#/agent/toolSelect/toolSelect';
 import { ToolCallStarted, ToolResultEvent } from '#/agent/toolExecutor/toolExecutorEvents';
 import { IEventBus } from '#/app/event/eventBus';
 import { IFlagService } from '#/app/flag/flag';
 import { TowerStore } from '#/features/tower/protocol/index';
-import { IAgentTowerService, TOWER_FLAG_ID } from '#/features/tower/tower';
+import { IAgentTowerService, TOWER_FLAG_ID, TOWER_WORKER_PROFILE } from '#/features/tower/tower';
 import { _setTowerFeatureAssembledForTests } from '#/features/tower/towerFeature';
-import { ITowerExecTool } from '#/features/tower/tools/exec/exec';
-import { ITowerInitTool } from '#/features/tower/tools/init/init';
+import { ITowerExecTool } from '#/features/tower/exec/exec';
+import { TowerExecTool } from '#/features/tower/exec/execTool';
+import { ISessionContext } from '#/session/sessionContext/sessionContext';
+import { ToolExecutor, isToolDetachAck, type LegacyToolAgentContext } from '#/tool/executor';
 import type { ExecutableToolContext, ExecutableToolResult } from '#/tool/toolContract';
 
 import { stubFlag } from '../../../app/flag/stubs';
@@ -29,6 +38,22 @@ import {
 import { executeTool } from '../../../tools/fixtures/execute-tool';
 
 const execFileAsync = promisify(execFile);
+
+const LEGACY_TOWER_TOOL_NAMES = [
+  'TowerInit',
+  'TowerPlan',
+  'TowerSpawn',
+  'TowerMerge',
+  'TowerRebase',
+  'TowerTeardown',
+  'TowerComplete',
+  'TowerSend',
+  'TowerInbox',
+  'TowerFinding',
+  'TowerReview',
+  'TowerMission',
+  'TowerStatus',
+] as const;
 
 _setTowerFeatureAssembledForTests(true);
 
@@ -63,20 +88,12 @@ async function withTowerAgent(
     await fixtures.model(context, async (model) => {
       await fixtures.agent({ model }, async (agent) => {
         await agent.restorePersisted();
+        await agent.get(IAgentLoopService).bindProfile({ profile: 'agent', model: 'mock-model' });
         await agent.rpc.setPermission({ mode: opts.permission ?? 'auto' });
         await agent.get(IAgentTowerService).enter();
-        if (opts.initialize === false) {
-          await body(agent, repo);
-          return;
+        if (opts.initialize !== false) {
+          await new TowerStore(repo).init(agent.get(ISessionContext).sessionId);
         }
-        const signal = new AbortController().signal;
-        const init = await executeTool(agent.get(ITowerInitTool), {
-          args: {},
-          turnId: 1,
-          toolCallId: 'init_1',
-          signal,
-        });
-        expect(init.isError, outputText(init)).not.toBe(true);
         await body(agent, repo);
       });
     });
@@ -99,11 +116,23 @@ function execContext(toolCallId = 'exec_1'): Pick<
 }
 
 describe('TowerExecTool', () => {
-  it('registers TowerExec on tower entry and unregisters on exit', async (context) => {
+  it('registers only TowerExec on tower entry and unregisters on exit, never exposing legacy tools', async (context) => {
     await withTowerAgent(context, async (agent) => {
-      expect(agent.get(IAgentToolRegistryService).resolve('TowerExec')).toBeDefined();
+      const registry = agent.get(IAgentToolRegistryService);
+      expect(registry.resolve('TowerExec')).toBeDefined();
+      for (const name of LEGACY_TOWER_TOOL_NAMES) {
+        expect(registry.resolve(name), name).toBeUndefined();
+      }
+      const modelToolNames = agent
+        .get(IAgentToolSelectService)
+        .defaultTools(false)
+        .map((tool) => tool.name);
+      expect(modelToolNames).toContain('TowerExec');
+      for (const name of LEGACY_TOWER_TOOL_NAMES) {
+        expect(modelToolNames, name).not.toContain(name);
+      }
       await agent.get(IAgentTowerService).exit();
-      expect(agent.get(IAgentToolRegistryService).resolve('TowerExec')).toBeUndefined();
+      expect(registry.resolve('TowerExec')).toBeUndefined();
     }, { initialize: false });
   });
 
@@ -112,6 +141,8 @@ describe('TowerExecTool', () => {
       const result = await executeTool(agent.get(ITowerExecTool), {
         args: {
           code: `
+            const init = await tower.init();
+            if (!init.ok) throw new Error(init.output);
             const s = await tower.status();
             const m = await tower.missions();
             const g = await tower.gate();
@@ -167,7 +198,7 @@ describe('TowerExecTool', () => {
     });
   });
 
-  it('delegates mutations to real tools with observable inner calls and keeps payloads out of the model context', async (context) => {
+  it('delegates mutations to internal ops with observable calls and keeps payloads out of the model context', async (context) => {
     await withTowerAgent(context, async (agent, repo) => {
       const started: string[] = [];
       const finished: string[] = [];
@@ -212,7 +243,7 @@ describe('TowerExecTool', () => {
     });
   });
 
-  it('still routes delegated mutations through the permission gate in manual mode', async (context) => {
+  it('still routes internal mutations through the permission gate in manual mode', async (context) => {
     const requestToolApproval = vi.fn(async () => ({
       veto: { output: 'denied in test', isError: true as const },
     }));
@@ -243,6 +274,108 @@ describe('TowerExecTool', () => {
     }, { permission: 'manual', approval });
   });
 
+  it('honors explicit session deny rules for internal ops', async (context) => {
+    await withTowerAgent(context, async (agent, repo) => {
+      await agent.get(IAgentToolPolicyService).setSessionDisabledTools(['TowerFinding']);
+      const result = await executeTool(agent.get(ITowerExecTool), {
+        args: {
+          code: `
+            const r = await tower.finding({ type: 'bug', title: 't', summary: 's', details: 'd', suggested_fix: 'f' });
+            console.log(JSON.stringify({ ok: r.ok, output: r.output }));
+          `,
+        },
+        ...execContext(),
+      });
+      expect(result.isError, outputText(result)).not.toBe(true);
+      expect(result.output).toContain('"ok":false');
+      expect(result.output).toContain('disabled by the active tool policy');
+      expect(await readdir(join(repo, '.tower/comms/findings'))).toEqual([]);
+    });
+  });
+
+  it('lets a tower worker complete its mission through TowerExec while hiding main-only ops', async (context) => {
+    await withTowerAgent(context, async (agent, repo) => {
+      const store = new TowerStore(repo);
+      const [mission] = await store.plan([{ title: 'M1 worker flow', scope: ['src/**'], kind: 'survey' }]);
+      await store.addWorktree(mission!.worktree, mission!.branch, 'main');
+      const parentExecutor = agent.get(IAgentToolExecutorService);
+      const inner = new ToolExecutor<LegacyToolAgentContext>([]);
+      const workerExecutor: IAgentToolExecutorService = {
+        _serviceBrand: undefined,
+        executor: inner,
+        registerHook: () => toDisposable(() => {}),
+        registerLegacyStarting: () => toDisposable(() => {}),
+        handlers: () => parentExecutor.handlers(),
+        handler: (taskId) => parentExecutor.handler(taskId),
+        handlerForCall: (callId) => parentExecutor.handlerForCall(callId),
+        release: (taskId) => parentExecutor.release(taskId),
+        recordDupType: () => {},
+      };
+      const workerIx = agent.get(IInstantiationService).createChild(new ServiceCollection(
+        [IAgentScopeContext, {
+          _serviceBrand: undefined,
+          agentId: 'agent-w1',
+          scope: (subKey?: string) => subKey ?? '',
+        }],
+        [IAgentLoopService, {
+          data: () => ({ profileName: TOWER_WORKER_PROFILE }),
+        }],
+        [IAgentToolExecutorService, workerExecutor],
+      ));
+      await store.registerSpawnedAgent(
+        {
+          name: 'w1',
+          agentId: 'agent-w1',
+          sessionId: agent.get(ISessionContext).sessionId,
+          kind: 'worker',
+          missionId: mission!.id,
+          branch: mission!.branch,
+          worktree: mission!.worktree,
+          spawnedAt: new Date().toISOString(),
+        },
+        { id: mission!.id, owner: 'w1' },
+      );
+
+      const workerExec = workerIx.createInstance(TowerExecTool);
+      expect(workerExec.description).toContain('tower.complete');
+      expect(workerExec.description).not.toContain('tower.spawn({ name');
+
+      const forbidden = await executeTool(workerExec, {
+        args: {
+          code: `
+            const results = [];
+            try { await tower.spawn({}); results.push('spawn:allowed'); } catch { results.push('spawn:denied'); }
+            try { await tower.merge({}); results.push('merge:allowed'); } catch { results.push('merge:denied'); }
+            try { await tower.gate(); results.push('gate:allowed'); } catch { results.push('gate:denied'); }
+            console.log(JSON.stringify(results));
+          `,
+        },
+        ...execContext('worker_forbidden'),
+      });
+      expect(forbidden.isError, outputText(forbidden)).not.toBe(true);
+      expect(JSON.parse(outputText(forbidden))).toEqual([
+        'spawn:denied',
+        'merge:denied',
+        'gate:denied',
+      ]);
+
+      const result = await executeTool(workerExec, {
+        args: {
+          code: `
+            const note = await tower.mission({ id: '${mission!.id}', note: 'progress' });
+            const done = await tower.complete({ report: 'implemented and tested' });
+            console.log(JSON.stringify({ note: note.ok, done: done.ok }));
+          `,
+        },
+        ...execContext('worker_ok'),
+      });
+      expect(result.isError, outputText(result)).not.toBe(true);
+      expect(JSON.parse(outputText(result))).toEqual({ note: true, done: true });
+      const state = await store.load();
+      expect(state.missions.find((m) => m.id === mission!.id)?.status).toBe('completed');
+    });
+  });
+
   it('stops runaway scripts at the operation budget', async (context) => {
     await withTowerAgent(context, async (agent) => {
       const result = await executeTool(agent.get(ITowerExecTool), {
@@ -253,6 +386,44 @@ describe('TowerExecTool', () => {
       });
       expect(result.isError).toBe(true);
       expect(outputText(result)).toContain('operation budget');
+    });
+  });
+
+  it('blocks direct model calls to removed tower tools while allowing TowerExec internal dispatch', async (context) => {
+    await withTowerAgent(context, async (agent) => {
+      const execTool = agent.get(ITowerExecTool);
+      const executor = agent.get(IAgentToolExecutorService);
+
+      const direct = executor.executor.execute(
+        {
+          type: 'function',
+          id: 'direct-spawn',
+          name: 'TowerSpawn',
+          arguments: JSON.stringify({ name: 'w-direct', kind: 'worker', mission_id: 'M1' }),
+        },
+        { origin: 'loop', turnId: 3 },
+      );
+      const directResponse = await direct.wait();
+      expect(isToolDetachAck(directResponse)).toBe(false);
+      if (isToolDetachAck(directResponse)) throw new Error('unexpected detach ack');
+      expect(directResponse.outcome.type).not.toBe('success');
+      const directText = directResponse.content
+        .map((part) => (part.type === 'text' ? part.text : ''))
+        .join('');
+      expect(directText).toContain('TowerSpawn is no longer a tool');
+      expect(directText).toContain('TowerExec');
+
+      const viaSandbox = await executeTool(execTool, {
+        args: {
+          code: `
+            const r = await tower.finding({ type: 'idea', title: 't', summary: 's', details: 'd', suggested_fix: 'f' });
+            console.log(JSON.stringify({ ok: r.ok }));
+          `,
+        },
+        ...execContext('exec_internal'),
+      });
+      expect(viaSandbox.isError, outputText(viaSandbox)).not.toBe(true);
+      expect(outputText(viaSandbox)).toBe('{"ok":true}');
     });
   });
 
@@ -268,7 +439,7 @@ describe('TowerExecTool', () => {
     });
   });
 
-  it('rejects TowerExec from non-main agents', async (context) => {
+  it('rejects TowerExec from non-main agents outside the tower-worker profile', async (context) => {
     await withTowerAgent(context, async (agent) => {
       const scope = agent.get(IAgentScopeContext);
       vi.spyOn(scope, 'agentId', 'get').mockReturnValue('agent-worker');
@@ -277,7 +448,7 @@ describe('TowerExecTool', () => {
         ...execContext(),
       });
       expect(result.isError).toBe(true);
-      expect(outputText(result)).toContain('only supported by the main agent');
+      expect(outputText(result)).toContain('only available to the tower main agent and tower workers');
     });
   });
 });

@@ -22,7 +22,7 @@ import { TaskTerminatedNotice } from '#/agent/task/taskOps';
 import { denyToolExecution } from '#/agent/toolExecutor/beforeToolExecuteEvent';
 import { IAgentToolExecutorService } from '#/agent/toolExecutor/toolExecutor';
 import { agentTaskInfo } from '#/agent/task/handler';
-import { registerLegacyStarting } from '#/agent/toolExecutor/legacyHooks';
+import { registerLegacyStarting, runLegacyStarting } from '#/agent/toolExecutor/legacyHooks';
 import { AgentStatusUpdated } from '#/agent/usage/usageEvents';
 import { IConfigService } from '#/app/config/config';
 import { IEventBus, ISessionEventBus } from '#/app/event/eventBus';
@@ -66,7 +66,9 @@ import {
 } from './bashGuard';
 import {
   IAgentTowerService,
+  REMOVED_TOWER_TOOL_API,
   TOWER_FLAG_ID,
+  TOWER_SANDBOX_OP_METADATA,
   TOWER_TOOL_NAMES,
   TOWER_WORKER_PROFILE,
   type TowerEnterResult,
@@ -74,13 +76,10 @@ import {
 } from './tower';
 import { isTowerFeatureAssembled, TOWER_TOOL_CONTRIBUTIONS } from './towerFeature';
 import { TowerInboxSent, TowerModeEnter, TowerModeExit, towerKey, towerOwnerKey } from './towerOps';
-import { newTowerStore } from './tools/support';
+import { newTowerStore } from './exec/ops/support';
 
-export const TOWER_MODE_TOOLS: readonly string[] = ['TowerInit', ...TOWER_TOOL_NAMES];
-const TOWER_FLAG_VETO_TOOLS: ReadonlySet<string> = new Set([...TOWER_MODE_TOOLS, 'TowerComplete']);
-const TOWER_MODE_TOOL_CONTRIBUTIONS = TOWER_TOOL_CONTRIBUTIONS.filter((tool) =>
-  TOWER_MODE_TOOLS.includes(tool.name),
-);
+export const TOWER_MODE_TOOLS: readonly string[] = TOWER_TOOL_NAMES;
+const TOWER_FLAG_VETO_TOOLS: ReadonlySet<string> = new Set(TOWER_TOOL_NAMES);
 
 export const TOWER_INBOX_WAKE_VARIANT = 'tower_inbox';
 
@@ -239,6 +238,23 @@ export class AgentTowerService extends Disposable implements IAgentTowerService 
       }),
     );
     this._register(
+      this.toolExecutor.registerHook({
+        starting: (context) => {
+          const replacement = REMOVED_TOWER_TOOL_API[context.call.name];
+          if (replacement === undefined) return undefined;
+          if (context.context.metadata === TOWER_SANDBOX_OP_METADATA) return undefined;
+          return runLegacyStarting(context, (event) =>
+            event.veto({
+              output:
+                `${context.call.name} is no longer a tool — tower orchestration now runs through TowerExec ` +
+                `(${replacement} inside a script). Your existing .tower/ workspace is preserved; call TowerExec instead.`,
+              isError: true,
+            }),
+          );
+        },
+      }),
+    );
+    this._register(
       registerLegacyStarting(toolExecutor, (event) => {
         if (this.flags.enabled(TOWER_FLAG_ID)) return;
         if (!TOWER_FLAG_VETO_TOOLS.has(event.toolCall.name)) return;
@@ -259,7 +275,7 @@ export class AgentTowerService extends Disposable implements IAgentTowerService 
         event.veto(
           denyToolExecution(
             this.toolApproval.formatDenyMessage(
-              'TodoList is not available while tower mode is active — mission state lives in the tower protocol (TowerPlan/TowerMission/TowerStatus, MISSIONS.md), and todo semantics would serialize the fleet. Spawn every dependency-unblocked mission now, then end your turn: worker completions wake you.',
+              'TodoList is not available while tower mode is active — mission state lives in the tower protocol (tower.plan / tower.mission / tower.status, MISSIONS.md), and todo semantics would serialize the fleet. Spawn every dependency-unblocked mission now, then end your turn: worker completions wake you.',
             ),
           ),
         );
@@ -273,7 +289,7 @@ export class AgentTowerService extends Disposable implements IAgentTowerService 
         event.veto(
           denyToolExecution(
             this.toolApproval.formatDenyMessage(
-              'AgentSwarm is not available while tower mode is active — swarm and tower modes are mutually exclusive, and the tower fleet runs through TowerSpawn, one mission per worker in its own worktree. If the work genuinely needs a swarm instead, exit tower mode first.',
+              'AgentSwarm is not available while tower mode is active — swarm and tower modes are mutually exclusive, and the tower fleet runs through tower.spawn, one mission per worker in its own worktree. If the work genuinely needs a swarm instead, exit tower mode first.',
             ),
           ),
         );
@@ -386,7 +402,7 @@ export class AgentTowerService extends Disposable implements IAgentTowerService 
             this.toolApproval.formatDenyMessage(
               `tower workers may only write inside their own worktree (${worktree}) — denied: ` +
                 `${escapes.map((access) => access.path).join(', ')}. ` +
-                'Out-of-scope changes are not yours to make: file them with TowerFinding or ask the tower via TowerSend.',
+                'Out-of-scope changes are not yours to make: file them with tower.finding or ask the tower via tower.send.',
             ),
           ),
         );
@@ -832,7 +848,7 @@ export class AgentTowerService extends Disposable implements IAgentTowerService 
     const countText =
       count === 1 ? '1 new tower inbox message' : `${String(count)} new tower inbox messages`;
     const lines = [
-      `${countText} — ${String(batch.items.length)} reference(s), omitted=${String(batch.omitted)}. Read and route with TowerInbox; this wake does not acknowledge them.`,
+      `${countText} — ${String(batch.items.length)} reference(s), omitted=${String(batch.omitted)}. Read and route with tower.inbox.list()/tower.inbox.ack() (via TowerExec); this wake does not acknowledge them.`,
     ];
     for (const item of batch.items) {
       const subject =
@@ -925,7 +941,7 @@ export class AgentTowerService extends Disposable implements IAgentTowerService 
   private registerTowerTools(): void {
     if (this.agentCtx.agentId !== 'main') return;
     this.instantiation.invokeFunction((accessor) => {
-      for (const tool of TOWER_MODE_TOOL_CONTRIBUTIONS) {
+      for (const tool of TOWER_TOOL_CONTRIBUTIONS) {
         if (this.towerToolRegistrations.has(tool.name)) continue;
         const registration = this.toolRegistry.register(accessor.get(tool.id), {
           disclosure: 'deferred',

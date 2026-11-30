@@ -1,19 +1,44 @@
 import { createDecorator } from "#/_base/di/instantiation";
 
-export const TOWER_TOOL_NAMES = [
+export const TOWER_TOOL_NAMES = ['TowerExec'] as const;
+
+export const REMOVED_TOWER_TOOL_API: Readonly<Record<string, string>> = {
+  TowerInit: 'tower.init(...)',
+  TowerPlan: 'tower.plan(...)',
+  TowerSpawn: 'tower.spawn(...)',
+  TowerMerge: 'tower.merge(...)',
+  TowerRebase: 'tower.rebase(...)',
+  TowerTeardown: 'tower.teardown(...)',
+  TowerComplete: 'tower.complete(...)',
+  TowerSend: 'tower.send(...)',
+  TowerInbox: 'tower.inbox.list()',
+  TowerFinding: 'tower.finding(...)',
+  TowerReview: 'tower.review(...)',
+  TowerMission: 'tower.mission(...)',
+  TowerStatus: 'tower.status()',
+};
+
+export const REMOVED_TOWER_TOOL_NAMES: ReadonlySet<string> = new Set(
+  Object.keys(REMOVED_TOWER_TOOL_API),
+);
+
+export const TOWER_MAIN_EXECUTION_TOOL_NAMES: readonly string[] = [
   'TowerExec',
-  'TowerPlan',
-  'TowerSpawn',
-  'TowerMerge',
-  'TowerRebase',
-  'TowerTeardown',
+  ...Object.keys(REMOVED_TOWER_TOOL_API).filter((name) => name !== 'TowerComplete'),
+];
+
+export const TOWER_WORKER_EXECUTION_TOOL_NAMES: readonly string[] = [
+  'TowerExec',
+  'TowerComplete',
   'TowerSend',
   'TowerInbox',
   'TowerFinding',
   'TowerReview',
   'TowerMission',
   'TowerStatus',
-] as const;
+];
+
+export const TOWER_SANDBOX_OP_METADATA = 'tower-sandbox-op';
 
 export const TOWER_WORKER_PROFILE = 'tower-worker';
 

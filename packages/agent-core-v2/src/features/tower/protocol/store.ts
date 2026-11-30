@@ -625,11 +625,11 @@ export class TowerStore {
   private async stateMissingError(): Promise<TowerProtocolError> {
     if (await this.isStateLost()) {
       return new TowerProtocolError(
-        'tower state was lost: .tower/comms/state.json is missing but the .tower/ directory still exists — the tower was initialized here and its comms state was deleted (e.g. by git clean), so all recorded mission, roster, and review history is gone. This operation is refused instead of silently running against an empty history; TowerStatus reports the loss, and TowerSend/TowerComplete recover a minimal state (stamped recoveredAt) automatically',
+        'tower state was lost: .tower/comms/state.json is missing but the .tower/ directory still exists — the tower was initialized here and its comms state was deleted (e.g. by git clean), so all recorded mission, roster, and review history is gone. This operation is refused instead of silently running against an empty history; tower.status reports the loss, and tower.send/tower.complete recover a minimal state (stamped recoveredAt) automatically',
       );
     }
     return new TowerProtocolError(
-      'tower is not initialized in this repository — run TowerInit first',
+      'tower is not initialized in this repository — run tower.init() first',
     );
   }
 
@@ -898,7 +898,7 @@ export class TowerStore {
     if (await this.isInitialized()) return this.load();
     if (!(await this.isStateLost())) {
       throw new TowerProtocolError(
-        'tower is not initialized in this repository — run TowerInit first',
+        'tower is not initialized in this repository — run tower.init() first',
       );
     }
     return this.recoverMinimalState();
@@ -913,7 +913,7 @@ export class TowerStore {
       const checkout = await this.checkedOutBranch();
       if (checkout === 'HEAD') {
         throw new TowerProtocolError(
-          'tower state was lost and the checkout is on a detached HEAD — the recovered minimal state takes the current checkout branch as its base, which a detached HEAD cannot provide; check out the previous base branch and retry, or run TowerInit with an explicit base',
+          'tower state was lost and the checkout is on a detached HEAD — the recovered minimal state takes the current checkout branch as its base, which a detached HEAD cannot provide; check out the previous base branch and retry, or run tower.init with an explicit base',
         );
       }
       const now = new Date().toISOString();
@@ -1154,7 +1154,7 @@ export class TowerStore {
 
   async plan(input: readonly TowerPlanInput[]): Promise<readonly TowerMission[]> {
     if (input.length === 0) {
-      throw new TowerProtocolError('TowerPlan needs at least one mission');
+      throw new TowerProtocolError('tower.plan needs at least one mission');
     }
     for (const item of input) {
       if (hasNonAsciiCharacters(item.title)) {
@@ -1270,7 +1270,7 @@ export class TowerStore {
         if (a.stem === b.stem || a.stem.startsWith(`${b.stem}/`) || b.stem.startsWith(`${a.stem}/`)) {
           if (depPathExists(a.id, b.id, byId) || depPathExists(b.id, a.id, byId)) continue;
           throw new TowerProtocolError(
-            `mission scopes overlap: ${a.id} ("${a.raw}") vs ${b.id} ("${b.raw}") without a dependency between them — split the shared files into exactly one mission, or wire a dependency so the merges serialize (TowerPlan and scope widening auto-add one when scopes overlap; if one of them is stale finished work, abandon it first (TowerMission status=abandoned))`,
+            `mission scopes overlap: ${a.id} ("${a.raw}") vs ${b.id} ("${b.raw}") without a dependency between them — split the shared files into exactly one mission, or wire a dependency so the merges serialize (tower.plan and scope widening auto-add one when scopes overlap; if one of them is stale finished work, abandon it first (tower.mission status=abandoned))`,
           );
         }
       }
@@ -1361,7 +1361,7 @@ export class TowerStore {
 
     if (patch.status === 'merged') {
       throw new TowerProtocolError(
-        `mission ${id} cannot transition to merged through a generic mission patch — only TowerMerge records merged after its merge gate succeeds`,
+        `mission ${id} cannot transition to merged through a generic mission patch — only tower.merge records merged after its merge gate succeeds`,
       );
     }
     if (
@@ -1555,7 +1555,7 @@ export class TowerStore {
     );
     if (unread.length === 0) return;
     throw new TowerProtocolError(
-      `mission ${mission.id} cannot transition to completed — ${String(unread.length)} unread inbox message(s) for ${callerName}; call TowerInbox until no unread messages remain, incorporate anything new into the delivery, then retry status=completed`,
+      `mission ${mission.id} cannot transition to completed — ${String(unread.length)} unread inbox message(s) for ${callerName}; call tower.inbox.list() and tower.inbox.ack() until no unread messages remain, incorporate anything new into the delivery, then retry status=completed`,
     );
   }
 
@@ -1650,7 +1650,7 @@ export class TowerStore {
   ): Promise<TowerCompleteResult> {
     const trimmed = report.trim();
     if (trimmed.length === 0) {
-      throw new TowerProtocolError('TowerComplete report must not be empty');
+      throw new TowerProtocolError('tower.complete report must not be empty');
     }
     const normalizedKeyArtifacts = normalizeArtifactPaths(keyArtifacts);
     return this.runPrepared(
@@ -1710,16 +1710,16 @@ export class TowerStore {
         throw new TowerProtocolError(`unknown mission "${caller.missionId}"`);
       }
       throw new TowerProtocolError(
-        `agent "${callerName}" cannot use TowerComplete — only the worker who owns a mission can complete it`,
+        `agent "${callerName}" cannot use tower.complete — only the worker who owns a mission can complete it`,
       );
     }
     const beforeMission = ownedMission;
     if (beforeMission.kind !== 'artifact' && keyArtifacts.length > 0) {
-      throw new TowerProtocolError('TowerComplete key_artifacts is only supported for artifact missions');
+      throw new TowerProtocolError('tower.complete key_artifacts is only supported for artifact missions');
     }
     if (beforeMission.kind === 'artifact' && keyArtifacts.length === 0) {
       throw new TowerProtocolError(
-        `TowerComplete key_artifacts for artifact mission ${beforeMission.id} must name at least one committed key deliverable`,
+        `tower.complete key_artifacts for artifact mission ${beforeMission.id} must name at least one committed key deliverable`,
       );
     }
     const wasCompleted = beforeMission.status === 'completed';
@@ -1754,7 +1754,7 @@ export class TowerStore {
           const uncommitted = keyArtifacts.filter((path) => !changed.has(path));
           if (uncommitted.length > 0) {
             throw new TowerProtocolError(
-              `TowerComplete key_artifacts for artifact mission ${beforeMission.id} must name paths from the committed branch diff; not found: ${uncommitted.join(', ')}`,
+              `tower.complete key_artifacts for artifact mission ${beforeMission.id} must name paths from the committed branch diff; not found: ${uncommitted.join(', ')}`,
             );
           }
           const outOfScope = keyArtifacts.filter(
@@ -1762,7 +1762,7 @@ export class TowerStore {
           );
           if (outOfScope.length > 0) {
             throw new TowerProtocolError(
-              `TowerComplete key_artifacts for artifact mission ${beforeMission.id} must stay inside its scope (${beforeMission.scope.join(', ')}): ${outOfScope.join(', ')}`,
+              `tower.complete key_artifacts for artifact mission ${beforeMission.id} must stay inside its scope (${beforeMission.scope.join(', ')}): ${outOfScope.join(', ')}`,
             );
           }
           const missingAtTip: string[] = [];
@@ -1772,7 +1772,7 @@ export class TowerStore {
           }
           if (missingAtTip.length > 0) {
             throw new TowerProtocolError(
-              `TowerComplete key_artifacts for artifact mission ${beforeMission.id} must name files present at completion tip ${completionTip.slice(0, 7)}; missing or not files: ${missingAtTip.join(', ')}`,
+              `tower.complete key_artifacts for artifact mission ${beforeMission.id} must name files present at completion tip ${completionTip.slice(0, 7)}; missing or not files: ${missingAtTip.join(', ')}`,
             );
           }
         }
@@ -2187,12 +2187,12 @@ export class TowerStore {
     ) {
       if (reviewMission.completionTip === undefined) {
         throw new TowerProtocolError(
-          `artifact mission ${reviewMission.id} has no completion tip recorded — its acceptance-request cannot be bound to an exact branch tip. Ask the worker to run TowerComplete at the current tip with key_artifacts, present those key artifacts and the whole-tip approval scope, then record TowerReview again immediately when the user has asked for the merge, otherwise only after explicit user approval.`,
+          `artifact mission ${reviewMission.id} has no completion tip recorded — its acceptance-request cannot be bound to an exact branch tip. Ask the worker to run TowerComplete at the current tip with key_artifacts, present those key artifacts and the whole-tip approval scope, then record tower.review again immediately when the user has asked for the merge, otherwise only after explicit user approval.`,
         );
       }
       if (input.acceptanceTip === undefined) {
         throw new TowerProtocolError(
-          `artifact mission ${reviewMission.id} requires acceptance_tip from the latest TowerComplete acceptance-request — present the latest request and pass its completion tip explicitly`,
+          `artifact mission ${reviewMission.id} requires acceptance_tip from the latest tower.complete acceptance-request — present the latest request and pass its completion tip explicitly`,
         );
       }
       if (input.acceptanceTip !== reviewMission.completionTip) {
@@ -2202,7 +2202,7 @@ export class TowerStore {
       }
       if (reviewedCommit !== reviewMission.completionTip) {
         throw new TowerProtocolError(
-          `branch "${input.target}" advanced after the artifact acceptance-request (completion ${reviewMission.completionTip.slice(0, 7)}, current ${reviewedCommit.slice(0, 7)}) — the delivery at the current tip has not been accepted. Ask the worker to run TowerComplete at the current tip with key_artifacts, present those key artifacts and the whole-tip approval scope, then record fresh acceptance with TowerReview immediately when the user has asked for the merge, otherwise only after explicit user approval.`,
+          `branch "${input.target}" advanced after the artifact acceptance-request (completion ${reviewMission.completionTip.slice(0, 7)}, current ${reviewedCommit.slice(0, 7)}) — the delivery at the current tip has not been accepted. Ask the worker to run TowerComplete at the current tip with key_artifacts, present those key artifacts and the whole-tip approval scope, then record fresh acceptance with tower.review immediately when the user has asked for the merge, otherwise only after explicit user approval.`,
         );
       }
     }
@@ -2220,7 +2220,7 @@ export class TowerStore {
     const myRounds = existing.filter((candidate) => candidate.reviewer === callerName).length;
     if (!artifactTowerFeedback && review === undefined && myRounds >= MAX_REVIEW_ROUNDS) {
       throw new TowerProtocolError(
-        `branch "${input.target}" has already been through ${String(MAX_REVIEW_ROUNDS)} review rounds by "${callerName}" — the rework loop is not converging, so another round from the same reviewer is refused; redirect instead: reassign the work (spawn a different worker or a fresh reviewer), split the mission into smaller pieces, or descope it (TowerMission status=abandoned)`,
+        `branch "${input.target}" has already been through ${String(MAX_REVIEW_ROUNDS)} review rounds by "${callerName}" — the rework loop is not converging, so another round from the same reviewer is refused; redirect instead: reassign the work (spawn a different worker or a fresh reviewer), split the mission into smaller pieces, or descope it (tower.mission status=abandoned)`,
       );
     }
     if (options.validateOnly === true) {
@@ -2703,7 +2703,7 @@ export class TowerStore {
         if (closed.length > 0) {
           throw await block(
             'branch-owned-by-closed-missions',
-            `merge blocked: branch "${branch}" resolves only to closed mission(s) ${closed.map((candidate) => `${candidate.id} (${candidate.status})`).join(', ')} — TowerMerge never flips a closed mission's status; re-plan the work under a new title if it should land`,
+            `merge blocked: branch "${branch}" resolves only to closed mission(s) ${closed.map((candidate) => `${candidate.id} (${candidate.status})`).join(', ')} — tower.merge never flips a closed mission's status; re-plan the work under a new title if it should land`,
           );
         }
         throw new TowerProtocolError(`no tower mission owns branch "${branch}"`);
@@ -2906,7 +2906,7 @@ export class TowerStore {
     return this.withStateLock(async () => {
       if (callerName !== TOWER_NAME) {
         throw new TowerProtocolError(
-          `agent "${callerName}" cannot rebase a mission branch — only the tower runs TowerRebase; a worker rebases only when the tower asks it to`,
+          `agent "${callerName}" cannot rebase a mission branch — only the tower runs tower.rebase; a worker rebases only when the tower asks it to`,
         );
       }
       const state = await this.load();
@@ -2940,12 +2940,12 @@ export class TowerStore {
       );
       if (busyWorkers.length > 0) {
         throw new TowerProtocolError(
-          `worker(s) ${busyWorkers.map((worker) => worker.name).join(', ')} are mid-turn — rebasing under a running worker could race its edits; TowerSend a message asking for a worker-run rebase, or retry once every worker is idle`,
+          `worker(s) ${busyWorkers.map((worker) => worker.name).join(', ')} are mid-turn — rebasing under a running worker could race its edits; tower.send a message asking for a worker-run rebase, or retry once every worker is idle`,
         );
       }
       if (activeAgentIds === undefined && workers.length > 0) {
         throw new TowerProtocolError(
-          `worker runtime for ${workers.map((worker) => worker.name).join(', ')} cannot be observed authoritatively — unknown is not idle; retry TowerRebase from the main tower agent`,
+          `worker runtime for ${workers.map((worker) => worker.name).join(', ')} cannot be observed authoritatively — unknown is not idle; retry tower.rebase from the main tower agent`,
         );
       }
       if (!(await branchExists(this.repoRoot, mission.branch))) {
@@ -3021,8 +3021,8 @@ export class TowerStore {
         if (inProgress && files.length > 0) {
           mission.blockers.push(
             mission.kind === 'artifact'
-              ? `tower rebase onto ${state.base} conflicted in: ${files.join(', ')} — the rebase was aborted and your worktree is back to the pre-rebase state. Resolve it yourself: run \`git rebase ${state.base}\` in your worktree, fix the listed conflicts, \`git add\` the resolved files, then continue with \`GIT_EDITOR=true git rebase --continue\` (a plain \`git rebase --continue\` opens an editor and hangs a non-interactive shell). Re-run your checks, clear this blocker (TowerMission clear_blockers), then run TowerComplete with the current report and key_artifacts so the tower can present the new acceptance-request for fresh artifact acceptance of the entire tip — the moved tip cannot reuse the old acceptance`
-              : `tower rebase onto ${state.base} conflicted in: ${files.join(', ')} — the rebase was aborted and your worktree is back to the pre-rebase state. Resolve it yourself: run \`git rebase ${state.base}\` in your worktree, fix the listed conflicts, \`git add\` the resolved files, then continue with \`GIT_EDITOR=true git rebase --continue\` (a plain \`git rebase --continue\` opens an editor and hangs a non-interactive shell). Re-run your tests, then clear this blocker (TowerMission clear_blockers) and TowerSend the tower asking for a fresh review — a worker-run rebase is not covered by the clean-rebase waiver, so the moved tip needs a new clean review before the merge can land`,
+              ? `tower rebase onto ${state.base} conflicted in: ${files.join(', ')} — the rebase was aborted and your worktree is back to the pre-rebase state. Resolve it yourself: run \`git rebase ${state.base}\` in your worktree, fix the listed conflicts, \`git add\` the resolved files, then continue with \`GIT_EDITOR=true git rebase --continue\` (a plain \`git rebase --continue\` opens an editor and hangs a non-interactive shell). Re-run your checks, clear this blocker (tower.mission clear_blockers), then run tower.complete with the current report and key_artifacts so the tower can present the new acceptance-request for fresh artifact acceptance of the entire tip — the moved tip cannot reuse the old acceptance`
+              : `tower rebase onto ${state.base} conflicted in: ${files.join(', ')} — the rebase was aborted and your worktree is back to the pre-rebase state. Resolve it yourself: run \`git rebase ${state.base}\` in your worktree, fix the listed conflicts, \`git add\` the resolved files, then continue with \`GIT_EDITOR=true git rebase --continue\` (a plain \`git rebase --continue\` opens an editor and hangs a non-interactive shell). Re-run your tests, then clear this blocker (tower.mission clear_blockers) and tower.send the tower asking for a fresh review — a worker-run rebase is not covered by the clean-rebase waiver, so the moved tip needs a new clean review before the merge can land`,
           );
           mission.status = 'blocked';
           await this.save(state);
@@ -3305,7 +3305,7 @@ export class TowerStore {
     const content = [
       `# Mission ${mission.id}: ${mission.title}${mission.kind === 'survey' ? ' 🔍 (read-only survey)' : ''}`,
       '',
-      '<!-- Generated by tower tools from state.json — update via the TowerMission tool. -->',
+      '<!-- Generated by tower from state.json — update via tower.mission. -->',
       '',
       '| Branch | Worktree | Status | Scope | Owner | Kind |',
       '| ------ | -------- | ------ | ----- | ----- | ---- |',
@@ -3389,7 +3389,7 @@ function normalizeArtifactPaths(paths: readonly string[]): string[] {
       posix.isAbsolute(candidate)
     ) {
       throw new TowerProtocolError(
-        `TowerComplete key_artifacts entries must be non-empty relative file paths inside the repository; received "${path}"`,
+        `tower.complete key_artifacts entries must be non-empty relative file paths inside the repository; received "${path}"`,
       );
     }
     return candidate;

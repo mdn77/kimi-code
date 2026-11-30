@@ -4,4 +4,4 @@
 'kimi-code-app': minor
 ---
 
-Add the TowerExec sandbox tool for programmatic Tower orchestration. Enable the tower experiment and turn on Tower mode to use it.
+Add the TowerExec JavaScript sandbox (`tower.*`) as tower mode's single orchestration tool, replacing the individual Tower tools. Enable it with the `tower` experiment and `/tower on`.

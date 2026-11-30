@@ -445,13 +445,13 @@ describe('state loss degradation', () => {
     expect(await store.isInitialized()).toBe(false);
     expect(await store.isStateLost()).toBe(false);
     await expect(store.load()).rejects.toThrow(
-      'tower is not initialized in this repository — run TowerInit first',
+      'tower is not initialized in this repository — run tower.init() first',
     );
     await expect(store.loadOrRecover()).rejects.toThrow(
-      'tower is not initialized in this repository — run TowerInit first',
+      'tower is not initialized in this repository — run tower.init() first',
     );
     await expect(store.merge('feat/x')).rejects.toThrow(
-      'tower is not initialized in this repository — run TowerInit first',
+      'tower is not initialized in this repository — run tower.init() first',
     );
   });
 
@@ -1130,7 +1130,7 @@ describe('inbox read tracking', () => {
     await store.send('tower', { to: 'w2', subject: 'not for w1', body: 'ignore me' });
 
     await expect(store.updateMission('w1', mission.id, { status: 'completed' })).rejects.toThrow(
-      /cannot transition to completed — 2 unread inbox message\(s\) for w1.*call TowerInbox/s,
+      /cannot transition to completed — 2 unread inbox message\(s\) for w1.*call tower.inbox.list\(\) and tower.inbox.ack\(\)/s,
     );
     expect((await store.load()).missions.find((m) => m.id === mission.id)?.status).toBe('planned');
   });
@@ -3351,10 +3351,10 @@ describe('updateMission', () => {
 
   it('rejects direct merged patches from both the owner worker and the tower', async () => {
     await expect(store.updateMission('w1', 'M1', { status: 'merged' })).rejects.toThrow(
-      /only TowerMerge/,
+      /only tower\.merge/,
     );
     await expect(store.updateMission('tower', 'M1', { status: 'merged' })).rejects.toThrow(
-      /only TowerMerge/,
+      /only tower\.merge/,
     );
     expect((await store.load()).missions[0]?.status).toBe('planned');
   });

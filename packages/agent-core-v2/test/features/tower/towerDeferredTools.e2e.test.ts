@@ -108,8 +108,8 @@ describe('tower deferred tools end-to-end', () => {
   it('session-start enter: a dynamically-loaded-tools model gets the tower tools as deferred baseline loadables', async (context) => {
     await withTowerAgent(context, { capabilities: DYNAMIC_CAPABILITIES, enterBeforeLoopStart: true }, async (agent, model) => {
       model.script(
-        call('select_tools', { names: ['TowerStatus'] }, { id: 'call_select_1' }),
-        call('TowerStatus', {}, { id: 'call_status_1', invalid: true }),
+        call('select_tools', { names: ['TowerExec'] }, { id: 'call_select_1' }),
+        call('TowerExec', { code: "console.log('tower-online');" }, { id: 'call_status_1', invalid: true }),
         say('done'),
       );
       await agent.rpc.prompt({ input: [{ type: 'text', text: 'check the tower' }] });
@@ -148,16 +148,16 @@ describe('tower deferred tools end-to-end', () => {
       const announced = announcementNames(viewText(first!), 'added');
       for (const name of TOWER_MODE_TOOLS) expect(announced).toContain(name);
 
-      expect(viewText(second!)).toContain('Loaded: TowerStatus');
-      expect(schemaToolNames(second!)).toContain('TowerStatus');
+      expect(viewText(second!)).toContain('Loaded: TowerExec');
+      expect(schemaToolNames(second!)).toContain('TowerExec');
 
-      expect(toolResultText(third!, 'call_status_1')).toContain('tower is not initialized');
+      expect(toolResultText(third!, 'call_status_1')).toContain('tower-online');
     });
   });
 
   it('session-start enter: a model without dynamic loading gets the tower tools inline and callable', async (context) => {
     await withTowerAgent(context, { capabilities: STATIC_CAPABILITIES, enterBeforeLoopStart: true }, async (agent, model) => {
-      model.script(call('TowerStatus', {}, { id: 'call_status_1' }), say('done'));
+      model.script(call('TowerExec', { code: "console.log('tower-online');" }, { id: 'call_status_1' }), say('done'));
       await agent.rpc.prompt({ input: [{ type: 'text', text: 'check the tower' }] });
       await agent.untilTurnEnd();
 
@@ -167,7 +167,9 @@ describe('tower deferred tools end-to-end', () => {
       expect(towerNamesIn(first!.view.tools)).toEqual([...SORTED_TOWER_MODE_TOOLS]);
       expect(requestToolNames(first!)).not.toContain('select_tools');
 
-      expect(toolResultText(second!, 'call_status_1')).toContain('tower is not initialized');
+      expect(toolResultText(second!, 'call_status_1')).toContain('tower-online');
+      expect(requestToolNames(first!)).not.toContain('TowerSpawn');
+      expect(requestToolNames(first!)).not.toContain('TowerStatus');
     });
   });
 
@@ -184,8 +186,8 @@ describe('tower deferred tools end-to-end', () => {
       await tower.enter();
 
       model.script(
-        call('select_tools', { names: ['TowerStatus'] }, { id: 'call_select_1' }),
-        call('TowerStatus', {}, { id: 'call_status_1', invalid: true }),
+        call('select_tools', { names: ['TowerExec'] }, { id: 'call_select_1' }),
+        call('TowerExec', { code: "console.log('tower-online');" }, { id: 'call_status_1', invalid: true }),
         say('status reported'),
       );
       await agent.rpc.prompt({ input: [{ type: 'text', text: 'start tower work' }] });
@@ -197,15 +199,15 @@ describe('tower deferred tools end-to-end', () => {
         ...SORTED_TOWER_MODE_TOOLS,
       ]);
 
-      expect(viewText(loadedWire!)).toContain('Loaded: TowerStatus');
-      expect(schemaToolNames(loadedWire!)).toContain('TowerStatus');
-      expect(toolResultText(calledWire!, 'call_status_1')).toContain('tower is not initialized');
+      expect(viewText(loadedWire!)).toContain('Loaded: TowerExec');
+      expect(schemaToolNames(loadedWire!)).toContain('TowerExec');
+      expect(toolResultText(calledWire!, 'call_status_1')).toContain('tower-online');
 
       await tower.exit();
-      expect(agent.get(IAgentToolRegistryService).resolve('TowerStatus')).toBeUndefined();
+      expect(agent.get(IAgentToolRegistryService).resolve('TowerExec')).toBeUndefined();
 
       model.script(
-        call('TowerStatus', {}, { id: 'call_status_2', invalid: true }),
+        call('TowerExec', { code: "console.log('x');" }, { id: 'call_status_2', invalid: true }),
         say('understood'),
       );
       await agent.rpc.prompt({ input: [{ type: 'text', text: 'status again' }] });
