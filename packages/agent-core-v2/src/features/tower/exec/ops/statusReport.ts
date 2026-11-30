@@ -223,7 +223,7 @@ function renderMissions(state: TowerStatusState, limit: number): string[] {
 
 function renderRoster(state: TowerStatusState, limit: number): string[] {
   if (state.roster.agents.length === 0) {
-    return ['(no agents registered — spawn workers/reviewers with TowerSpawn)'];
+    return ['(no agents registered — spawn workers/reviewers with tower.spawn)'];
   }
   const workers = state.roster.agents.filter((agent) => agent.kind === 'worker').length;
   const reviewers = state.roster.agents.length - workers;
@@ -258,7 +258,7 @@ function renderUnspawnedMissions(state: TowerStatusState, limit: number): string
     '',
     ...visible.map(
       (m) =>
-        `- ${m.id} [${m.kind}] (${m.branch}) — planned but no worker spawned yet: launch one with TowerSpawn(kind="worker", mission_id="${m.id}", name="...")`,
+        `- ${m.id} [${m.kind}] (${m.branch}) — planned but no worker spawned yet: launch one with tower.spawn({ kind: "worker", mission_id: "${m.id}", name: "..." })`,
     ),
     ...renderOmission(pending.length - visible.length, 'awaiting-spawn missions'),
   ];

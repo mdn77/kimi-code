@@ -8,7 +8,7 @@ import type { ExecutableTool, ToolExecution } from '#/tool/toolContract';
 
 import { TOWER_NAME } from '#/features/tower/protocol/index';
 import { TowerRebaseInputSchema, type TowerRebaseInput } from '../schemas';
-import { newTowerStore, runTowerTool, TOWER_MAIN_AGENT_ONLY } from './support';
+import { newTowerStore, runningTowerAgentIds, runTowerTool, TOWER_MAIN_AGENT_ONLY } from './support';
 
 export class TowerRebaseOp implements ExecutableTool<TowerRebaseInput> {
   readonly name = 'TowerRebase' as const;
@@ -45,7 +45,7 @@ export class TowerRebaseOp implements ExecutableTool<TowerRebaseInput> {
           }
           const result = await this.tower.withBranchLease(mission.branch, () =>
             store.rebaseMission(TOWER_NAME, mission.id, {
-              activeAgentIds: () => this.activeAgentIds(),
+              activeAgentIds: () => runningTowerAgentIds(this.tasks),
             }),
           );
           if (result.status === 'up-to-date') {
@@ -74,14 +74,5 @@ export class TowerRebaseOp implements ExecutableTool<TowerRebaseInput> {
           };
         }),
     };
-  }
-
-  private activeAgentIds(): ReadonlySet<string> {
-    return new Set(
-      this.tasks.handlers().flatMap((handler) => {
-        const task = handler.snapshot().fields.task;
-        return task?.kind === 'agent' && task.agentId !== undefined ? [task.agentId] : [];
-      }),
-    );
   }
 }

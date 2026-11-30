@@ -1,7 +1,6 @@
 import type { z } from 'zod';
 
 import { IInstantiationService } from '#/_base/di/instantiation';
-import { agentTaskInfo } from '#/agent/task/handler';
 import { IAgentLoopService } from '#/agent/loop/loop';
 import { IAgentScopeContext } from '#/agent/scopeContext/scopeContext';
 import { IAgentToolExecutorService, type AgentToolExecutionHandler } from '#/agent/toolExecutor/toolExecutor';
@@ -59,6 +58,7 @@ import { readTowerStatus } from './ops/statusReader';
 import {
   callerName,
   newTowerStore,
+  runningTowerAgentIds,
   runTowerTool,
   TOWER_MODE_USER_ENABLED_ONLY,
 } from './ops/support';
@@ -307,13 +307,7 @@ export class TowerExecTool implements ITowerExecTool {
   }
 
   private activeAgentIds(): ReadonlySet<string> {
-    return new Set(
-      this.toolExecutor.handlers().flatMap((handler) => {
-        if (handler.snapshot().fields.task === undefined) return [];
-        const info = agentTaskInfo(handler);
-        return info.kind === 'agent' && info.agentId !== undefined ? [info.agentId] : [];
-      }),
-    );
+    return runningTowerAgentIds(this.toolExecutor);
   }
 
   private async callActionTool(
@@ -343,6 +337,12 @@ export class TowerExecTool implements ITowerExecTool {
       },
     );
     inflight.add(handler);
+    void handler
+      .wait()
+      .catch(() => {})
+      .finally(() => {
+        this.toolExecutor.release(handler.taskId);
+      });
     try {
       const response = await handler;
       const output = response.content

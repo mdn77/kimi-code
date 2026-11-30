@@ -21,7 +21,6 @@ import type { AgentTaskInfo } from '#/agent/task/types';
 import { TaskTerminatedNotice } from '#/agent/task/taskOps';
 import { denyToolExecution } from '#/agent/toolExecutor/beforeToolExecuteEvent';
 import { IAgentToolExecutorService } from '#/agent/toolExecutor/toolExecutor';
-import { agentTaskInfo } from '#/agent/task/handler';
 import { registerLegacyStarting, runLegacyStarting } from '#/agent/toolExecutor/legacyHooks';
 import { AgentStatusUpdated } from '#/agent/usage/usageEvents';
 import { IConfigService } from '#/app/config/config';
@@ -76,7 +75,7 @@ import {
 } from './tower';
 import { isTowerFeatureAssembled, TOWER_TOOL_CONTRIBUTIONS } from './towerFeature';
 import { TowerInboxSent, TowerModeEnter, TowerModeExit, towerKey, towerOwnerKey } from './towerOps';
-import { newTowerStore } from './exec/ops/support';
+import { newTowerStore, runningTowerAgentIds } from './exec/ops/support';
 
 export const TOWER_MODE_TOOLS: readonly string[] = TOWER_TOOL_NAMES;
 const TOWER_FLAG_VETO_TOOLS: ReadonlySet<string> = new Set(TOWER_TOOL_NAMES);
@@ -918,13 +917,7 @@ export class AgentTowerService extends Disposable implements IAgentTowerService 
   }
 
   private activeAgentIds(): ReadonlySet<string> | undefined {
-    return new Set(
-      this.toolExecutor.handlers().flatMap((handler) => {
-        if (handler.snapshot().fields.task === undefined) return [];
-        const info = agentTaskInfo(handler);
-        return info.kind === 'agent' && info.agentId !== undefined ? [info.agentId] : [];
-      }),
-    );
+    return runningTowerAgentIds(this.toolExecutor);
   }
 
   private restoreTowerTools(): void {

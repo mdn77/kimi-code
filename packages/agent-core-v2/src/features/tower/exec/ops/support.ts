@@ -5,6 +5,8 @@ import {
   resolveTowerRepoRoot,
   type TowerState,
 } from '#/features/tower/protocol/index';
+import { agentTaskInfo } from '#/agent/task/handler';
+import type { IAgentToolExecutorService } from '#/agent/toolExecutor/toolExecutor';
 import type { ISessionContext } from '#/session/sessionContext/sessionContext';
 import type { ExecutableToolResult } from '#/tool/toolContract';
 
@@ -21,6 +23,18 @@ export const TOWER_MODE_USER_ENABLED_ONLY =
 
 export function callerName(agentId: string, store: TowerStore, state: TowerState): string {
   return store.resolveCallerName(state, agentId);
+}
+
+export function runningTowerAgentIds(taskExecutor: IAgentToolExecutorService): ReadonlySet<string> {
+  return new Set(
+    taskExecutor.handlers().flatMap((handler) => {
+      const snapshot = handler.snapshot();
+      if (snapshot.status !== 'running' && snapshot.status !== 'stopping') return [];
+      if (snapshot.fields.task === undefined) return [];
+      const info = agentTaskInfo(handler);
+      return info.kind === 'agent' && info.agentId !== undefined ? [info.agentId] : [];
+    }),
+  );
 }
 
 export async function runTowerTool(

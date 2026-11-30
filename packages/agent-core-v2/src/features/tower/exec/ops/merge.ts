@@ -7,7 +7,7 @@ import { toInputJsonSchema } from '#/tool/input-schema';
 import type { ExecutableTool, ToolExecution } from '#/tool/toolContract';
 
 import { TowerMergeInputSchema, type TowerMergeInput } from '../schemas';
-import { newTowerStore, runTowerTool, TOWER_MAIN_AGENT_ONLY } from './support';
+import { newTowerStore, runningTowerAgentIds, runTowerTool, TOWER_MAIN_AGENT_ONLY } from './support';
 
 export class TowerMergeOp implements ExecutableTool<TowerMergeInput> {
   readonly name = 'TowerMerge' as const;
@@ -35,7 +35,7 @@ export class TowerMergeOp implements ExecutableTool<TowerMergeInput> {
         runTowerTool(async () => {
           const store = newTowerStore(this.sessionContext);
           const result = await this.tower.withBranchLease(args.branch, () =>
-            store.merge(args.branch, { activeAgentIds: () => this.activeAgentIds() }),
+            store.merge(args.branch, { activeAgentIds: () => runningTowerAgentIds(this.tasks) }),
           );
           const {
             status,
@@ -99,14 +99,5 @@ export class TowerMergeOp implements ExecutableTool<TowerMergeInput> {
           return { output: lines.join('\n') };
         }),
     };
-  }
-
-  private activeAgentIds(): ReadonlySet<string> {
-    return new Set(
-      this.tasks.handlers().flatMap((handler) => {
-        const task = handler.snapshot().fields.task;
-        return task?.kind === 'agent' && task.agentId !== undefined ? [task.agentId] : [];
-      }),
-    );
   }
 }

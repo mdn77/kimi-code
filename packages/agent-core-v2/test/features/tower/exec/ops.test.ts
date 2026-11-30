@@ -80,6 +80,7 @@ let currentAgentId: string;
 let currentSessionId: string;
 let liveSessionIds: string[];
 let liveAgentTaskIds: string[];
+const liveAgentTaskStatuses = new Map<string, 'running' | 'stopping' | 'success' | 'failed' | 'aborted'>();
 let towerBudget: number;
 let currentPermissionMode: PermissionMode;
 let nonInteractive: boolean;
@@ -103,6 +104,7 @@ beforeEach(async () => {
   currentSessionId = 'session-test';
   agentContexts.clear();
   agentLoops.clear();
+  liveAgentTaskStatuses.clear();
 
   disposables = new DisposableStore();
   ix = createServices(disposables, {
@@ -227,7 +229,7 @@ function statusToolExecutor(): IAgentToolExecutorService {
       snapshot: () => ({
         taskId: `task-${agentId}`,
         detached: true,
-        status: 'running',
+        status: liveAgentTaskStatuses.get(agentId) ?? 'running',
         stopReason: undefined,
         timing: { execute: { startedAt: 0, endedAt: null }, total: { startedAt: 0, endedAt: null } },
         fields: {
@@ -1096,7 +1098,7 @@ describe('TowerStatusReportOp', () => {
     expect(result.isError).toBeFalsy();
     expect(result.output).toContain('## Awaiting spawn');
     expect(result.output).toContain('M1 [build] (feat/build-engine) — planned but no worker spawned yet');
-    expect(result.output).toContain('TowerSpawn(kind="worker", mission_id="M1"');
+    expect(result.output).toContain('tower.spawn({ kind: "worker", mission_id: "M1"');
     expect(result.output).not.toContain('M2 [build] (feat/build-ui) — planned but no worker spawned yet');
 
     await store.updateMission('tower', 'M1', { status: 'active', owner: 'w-engine' }, { silent: true });
@@ -1160,6 +1162,74 @@ describe('TowerStatusReportOp', () => {
     expect(workerStatus.output).toContain('BLOCKED reasons=worker-unknown');
     expect(workerStatus.output).toContain('unknown is not idle');
     expect(workerStatus.output).not.toContain('READY reasons=none');
+  });
+
+  it('ignores terminal agent handlers in the merge gate, tower.merge, and teardown live-agent protection', async () => {
+    await initViaTool();
+    await run(ix.createInstance(TowerPlanOp), {
+      missions: [{ title: 'Build engine', scope: ['src/engine/**'] }],
+    });
+    const store = new TowerStore(repo);
+    const state = await store.load();
+    const mission = state.missions[0]!;
+    await store.addWorktree(mission.worktree, mission.branch, state.base);
+    const worktree = join(repo, '.tower/worktrees', mission.worktree);
+    await commitFile(worktree, 'src/engine/engine.ts', 'export const engine = 1;\n', 'engine work');
+    await store.updateMission('tower', mission.id, { status: 'completed' }, { silent: true });
+    await store.registerAgent({
+      name: 'w1',
+      kind: 'worker',
+      agentId: 'agent-w1',
+      missionId: mission.id,
+      worktree: mission.worktree,
+      branch: mission.branch,
+      spawnedAt: new Date().toISOString(),
+    });
+    await store.registerAgent({
+      name: 'r1',
+      kind: 'reviewer',
+      agentId: 'agent-r1',
+      reviewTarget: mission.branch,
+      reviewMissionId: mission.id,
+      spawnedAt: new Date().toISOString(),
+    });
+    await store.submitReview('r1', {
+      target: mission.branch,
+      status: 'clean',
+      merge: 'merge',
+      findings: 'none',
+      decision: 'ok',
+    });
+
+    liveAgentTaskIds.push('agent-w1', 'agent-r1');
+    for (const status of ['running', 'stopping'] as const) {
+      liveAgentTaskStatuses.set('agent-w1', status);
+      const busyStatus = await run(ix.createInstance(TowerStatusReportOp), {});
+      expect(busyStatus.output).toContain('BLOCKED reasons=worker-busy');
+      const refused = await run(ix.createInstance(TowerMergeOp), { branch: mission.branch });
+      expect(refused.isError).toBe(true);
+      expect(refused.output).toContain('mid-turn');
+    }
+    const kept = await run(ix.createInstance(TowerTeardownOp), { force: true });
+    expect(kept.output).toContain(`kept .tower/worktrees/${mission.worktree} (live agent: w1)`);
+
+    for (const status of ['success', 'failed', 'aborted'] as const) {
+      liveAgentTaskStatuses.set('agent-w1', status);
+      liveAgentTaskStatuses.set('agent-r1', status);
+      const readyStatus = await run(ix.createInstance(TowerStatusReportOp), {});
+      expect(readyStatus.output).toContain('READY reasons=none');
+      expect(readyStatus.output).not.toContain('BLOCKED reasons=worker-busy');
+    }
+
+    const merged = await run(ix.createInstance(TowerMergeOp), { branch: mission.branch });
+    expect(
+      merged.isError,
+      typeof merged.output === 'string' ? merged.output : JSON.stringify(merged.output),
+    ).toBeFalsy();
+    expect(merged.output).toContain(`merged ${mission.branch}`);
+
+    const tornDown = await run(ix.createInstance(TowerTeardownOp), {});
+    expect(tornDown.output).toContain(`removed .tower/worktrees/${mission.worktree}`);
   });
 
   it('computes independent mission gates with bounded parallelism and stable mission order', async () => {

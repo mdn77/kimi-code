@@ -1,5 +1,4 @@
 import { IAgentToolExecutorService } from '#/agent/toolExecutor/toolExecutor';
-import { agentTaskInfo } from '#/agent/task/handler';
 import {
   mapWithConcurrency,
   resolveTowerRepoRoot,
@@ -10,7 +9,7 @@ import {
   type TowerState,
 } from '#/features/tower/protocol/index';
 
-import { callerName } from './support';
+import { callerName, runningTowerAgentIds } from './support';
 
 const INBOX_COUNT_LIMIT = 1000;
 const RECENT_LOG_LINES = 10;
@@ -85,13 +84,7 @@ export async function readTowerStatus(input: ReadTowerStatusInput): Promise<Towe
   );
   const activeAgentIds =
     pending.length > 0 && input.agentId === 'main'
-      ? new Set(
-          input.toolExecutor.handlers().flatMap((handler) => {
-            if (handler.snapshot().fields.task === undefined) return [];
-            const info = agentTaskInfo(handler);
-            return info.kind === 'agent' && info.agentId !== undefined ? [info.agentId] : [];
-          }),
-        )
+      ? runningTowerAgentIds(input.toolExecutor)
       : undefined;
   const gate = await mapWithConcurrency(
     pending,

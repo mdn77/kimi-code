@@ -1,11 +1,11 @@
 import type { PromptOrigin } from '#/agent/contextMemory/types';
 import { IAgentLoopService } from '#/agent/loop/loop';
 import { IAgentToolExecutorService } from '#/agent/toolExecutor/toolExecutor';
-import { agentTaskInfo } from '#/agent/task/handler';
 import type { ISessionEventBus } from '#/app/event/eventBus';
 import { BROADCAST_NAME, TOWER_NAME } from '#/features/tower/protocol/index';
 import type { TowerSendResult, TowerState } from '#/features/tower/protocol/index';
 import { TowerInboxSent } from '#/features/tower/towerOps';
+import { runningTowerAgentIds } from './support';
 import type { IAgentLifecycleService } from '#/session/agentLifecycle/agentLifecycle';
 
 const STEER_SUBJECT_PREVIEW_MAX = 120;
@@ -47,11 +47,7 @@ export function deliverTowerMessage(
     item.from === TOWER_NAME &&
     entry !== undefined &&
     services.toolExecutor !== undefined &&
-    !services.toolExecutor.handlers().some((handler) => {
-      if (handler.snapshot().fields.task === undefined) return false;
-      const info = agentTaskInfo(handler);
-      return info.kind === 'agent' && info.agentId === entry.agentId;
-    });
+    !runningTowerAgentIds(services.toolExecutor).has(entry.agentId);
   const note = undelivered
     ? `\nnote: ${item.to} has no running task in this session — the message sits in its inbox until you deliver it with Agent(resume="${entry.agentId}", run_in_background=true, prompt="...")`
     : '';

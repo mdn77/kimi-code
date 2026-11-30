@@ -8,7 +8,7 @@ import { toInputJsonSchema } from '#/tool/input-schema';
 import type { ExecutableTool, ToolExecution } from '#/tool/toolContract';
 
 import { TowerTeardownInputSchema, type TowerTeardownInput } from '../schemas';
-import { newTowerStore, runTowerTool, TOWER_MAIN_AGENT_ONLY } from './support';
+import { newTowerStore, runningTowerAgentIds, runTowerTool, TOWER_MAIN_AGENT_ONLY } from './support';
 
 export class TowerTeardownOp implements ExecutableTool<TowerTeardownInput> {
   readonly name = 'TowerTeardown' as const;
@@ -48,14 +48,7 @@ export class TowerTeardownOp implements ExecutableTool<TowerTeardownInput> {
               `tower workspace is owned by a live session (${priorOwner}) — tearing it down would dismantle that session's fleet. Use tower.teardown from that session, or close it first.`,
             );
           }
-          const liveAgentIds = new Set(
-            this.tasks.handlers()
-              .map((handler) => {
-                const task = handler.snapshot().fields.task;
-                return task?.kind === 'agent' ? task.agentId : undefined;
-              })
-              .filter((agentId): agentId is string => agentId !== undefined),
-          );
+          const liveAgentIds = runningTowerAgentIds(this.tasks);
           const report = await store.teardown({
             force: args.force,
             exclude: args.exclude,

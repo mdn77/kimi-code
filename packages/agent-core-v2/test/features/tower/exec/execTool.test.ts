@@ -10,6 +10,7 @@ import { IInstantiationService } from '#/_base/di/instantiation';
 import { ServiceCollection } from '#/_base/di/serviceCollection';
 import { toDisposable } from '#/_base/di/lifecycle';
 import { IAgentLoopService } from '#/agent/loop/loop';
+import { IAgentPermissionModeService } from '#/agent/permissionMode/permissionMode';
 import { IAgentScopeContext } from '#/agent/scopeContext/scopeContext';
 import { IAgentToolApprovalService } from '#/agent/toolApproval/toolApproval';
 import { IAgentToolPolicyService } from '#/agent/toolPolicy/toolPolicy';
@@ -18,6 +19,7 @@ import { IAgentToolRegistryService } from '#/agent/toolRegistry/toolRegistry';
 import { IAgentToolSelectService } from '#/agent/toolSelect/toolSelect';
 import { ToolCallStarted, ToolResultEvent } from '#/agent/toolExecutor/toolExecutorEvents';
 import { IEventBus } from '#/app/event/eventBus';
+import { IEventDispatcher } from '#/state/eventDispatcher';
 import { IFlagService } from '#/app/flag/flag';
 import { TowerStore, TOWER_GIT_CONCURRENCY } from '#/features/tower/protocol/index';
 import { IAgentTowerService, TOWER_FLAG_ID, TOWER_WORKER_PROFILE } from '#/features/tower/tower';
@@ -25,10 +27,13 @@ import { _setTowerFeatureAssembledForTests } from '#/features/tower/towerFeature
 import { ITowerExecTool } from '#/features/tower/exec/exec';
 import { TowerExecTool } from '#/features/tower/exec/execTool';
 import { ISessionContext } from '#/session/sessionContext/sessionContext';
+import { IAgentLifecycleService } from '#/session/agentLifecycle/agentLifecycle';
+import { ISessionSubagentService, type AgentRunHandle } from '#/session/subagent/subagent';
 import { ToolExecutor, isToolDetachAck, type LegacyToolAgentContext } from '#/tool/executor';
 import type { ExecutableToolContext, ExecutableToolResult } from '#/tool/toolContract';
 
 import { stubFlag } from '../../../app/flag/stubs';
+import { stubAgentContext } from '../../../agent/agentContext/stubs';
 import {
   agentService,
   appService,
@@ -438,6 +443,106 @@ describe('TowerExecTool', () => {
       } finally {
         gate.mockRestore();
       }
+    });
+  });
+
+  it('releases delegated spawn handlers once the background worker completes', async (context) => {
+    await withTowerAgent(context, async (agent, repo) => {
+      const store = new TowerStore(repo);
+      const [mission] = await store.plan([{ title: 'M1 release flow', scope: ['src/**'] }]);
+      let resolveWorker!: (value: { summary: string }) => void;
+      const completion = new Promise<{ summary: string }>((resolve) => {
+        resolveWorker = resolve;
+      });
+      void completion.catch(() => {});
+
+      const createdAgentId = 'agent-spawned';
+      const createdHandle = {
+        id: createdAgentId,
+        accessor: {
+          get: (id: unknown) => {
+            if (id === IAgentPermissionModeService) return { setMode: () => {} };
+            if (id === IAgentLoopService) {
+              return { getEffectiveThinkingLevel: () => 'off', republishStatus: () => {} };
+            }
+            if (id === IAgentScopeContext) {
+              return { agentId: createdAgentId, agentContext: stubAgentContext(createdAgentId, 1) };
+            }
+            return undefined;
+          },
+        },
+      } as never;
+      const lifecycleStub = {
+        list: () => [],
+        handleOf: (agentId: string) =>
+          agentId === 'main' ? mainHandle : agentId === createdAgentId ? createdHandle : undefined,
+        create: async () => stubAgentContext(createdAgentId, 1),
+      };
+      const mainHandle = {
+        id: 'main',
+        accessor: {
+          get: (id: unknown) => {
+            if (id === IEventBus) return agent.get(IEventBus);
+            if (id === IEventDispatcher) return agent.get(IEventDispatcher);
+            if (id === IAgentLifecycleService) return lifecycleStub;
+            return undefined;
+          },
+        },
+      } as never;
+      const execIx = agent.get(IInstantiationService).createChild(new ServiceCollection(
+        [IAgentLifecycleService, lifecycleStub],
+        [ISessionSubagentService, {
+          run: async (created: { agentId: string }) =>
+            ({ agentId: created.agentId, turn: undefined, completion }) as unknown as AgentRunHandle,
+        }],
+      ));
+      const execTool = execIx.createInstance(TowerExecTool);
+      const executor = agent.get(IAgentToolExecutorService);
+      const hasLiveWorkerHandler = (): boolean =>
+        executor.handlers().some((h) => {
+          const task = h.snapshot().fields.task;
+          return task?.kind === 'agent' && task.agentId === createdAgentId;
+        });
+
+      const spawned = await executeTool(execTool, {
+        args: {
+          code: `
+            const r = await tower.spawn({ name: 'w1', kind: 'worker', mission_id: '${mission!.id}' });
+            console.log(JSON.stringify({ detached: r.detached, agent: r.fields.task?.agentId }));
+          `,
+        },
+        ...execContext('exec_spawn'),
+      });
+      expect(spawned.isError, outputText(spawned)).not.toBe(true);
+      expect(JSON.parse(outputText(spawned))).toEqual({ detached: true, agent: createdAgentId });
+      expect(hasLiveWorkerHandler()).toBe(true);
+
+      const busyGate = await executeTool(execTool, {
+        args: {
+          code: `
+            const g = await tower.gate({ mission_id: 'M1' });
+            console.log(JSON.stringify(g.blocks.map(b => b.reason)));
+          `,
+        },
+        ...execContext('exec_gate_busy'),
+      });
+      expect(JSON.parse(outputText(busyGate))).toContain('worker-busy');
+
+      resolveWorker({ summary: 'done' });
+      await vi.waitFor(() => {
+        expect(hasLiveWorkerHandler()).toBe(false);
+      });
+
+      const settledGate = await executeTool(execTool, {
+        args: {
+          code: `
+            const g = await tower.gate({ mission_id: 'M1' });
+            console.log(JSON.stringify(g.blocks.map(b => b.reason)));
+          `,
+        },
+        ...execContext('exec_gate_idle'),
+      });
+      expect(JSON.parse(outputText(settledGate))).not.toContain('worker-busy');
     });
   });
 
