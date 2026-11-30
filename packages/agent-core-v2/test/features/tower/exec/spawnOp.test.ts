@@ -22,6 +22,7 @@ import { type AgentToolExecutionHandler } from '#/agent/toolExecutor/toolExecuto
 import {
   LegacyExecutableToolAdapter,
   ToolExecutor as HandlerToolExecutor,
+  isToolDetachAck,
   type LegacyToolAgentContext,
   type ToolExecutionResponse,
 } from '#/tool/executor';
@@ -91,6 +92,7 @@ describe('TowerSpawnOp', () => {
   let modelMeta: Record<string, Partial<Model>>;
   let createdSetMode: Mock<(mode: PermissionMode) => void>;
   let createdThinkingEffort: string;
+  let createdLoopStub: unknown;
 
   async function git(cwd: string, ...args: string[]): Promise<void> {
     await execFileAsync('git', args, { cwd });
@@ -121,6 +123,11 @@ describe('TowerSpawnOp', () => {
     modelMeta = {};
     createdSetMode = vi.fn();
     createdThinkingEffort = 'off';
+    createdLoopStub = {
+      getEffectiveThinkingLevel: () => createdThinkingEffort,
+      snapshot: () => ({ state: 'idle', queue: [] }),
+      cancel: () => false,
+    };
     createAgent = vi.fn(async () => stubAgentContext('agent-7', 1));
     runAgent = vi.fn(
       async (agent: AgentContext) =>
@@ -161,7 +168,7 @@ describe('TowerSpawnOp', () => {
             return { setMode: createdSetMode };
           }
           if (id === (IAgentLoopService as unknown)) {
-            return { getEffectiveThinkingLevel: () => createdThinkingEffort };
+            return createdLoopStub;
           }
           if (id === (IAgentScopeContext as unknown)) {
             return {
@@ -815,6 +822,45 @@ describe('TowerSpawnOp', () => {
       binding: { profile: 'tower-worker', model: undefined, thinking: undefined },
       labels: { parentAgentId: 'main' },
     });
+  });
+
+  it('formats object death reasons and cancels untracked queued turns when a spawned worker dies', async () => {
+    const cancellations: unknown[] = [];
+    createdLoopStub = {
+      getEffectiveThinkingLevel: () => createdThinkingEffort,
+      snapshot: () => ({
+        state: 'running',
+        queue: [{ role: 'user', content: [], attributes: { promptId: 'queued-steer' } }],
+      }),
+      promptHandle: () => ({ state: 'queued' }),
+      cancel: (target?: unknown) => {
+        cancellations.push(target);
+        return true;
+      },
+    };
+
+    const handler = executor.execute(
+      {
+        type: 'function',
+        id: 'call_spawn',
+        name: 'TowerSpawn',
+        arguments: JSON.stringify(WORKER_ARGS),
+      },
+      { origin: 'loop', turnId: 0 },
+    );
+    lastHandler = handler;
+    const detached = await handler;
+    expect(isToolDetachAck(detached)).toBe(true);
+
+    completion.reject({ message: 'worker lost' });
+    const terminal = await handler.wait();
+
+    expect(terminal.outcome.type).toBe('failed');
+    expect(JSON.stringify(terminal)).not.toContain('[object Object]');
+    const task = handler.snapshot().fields['task'];
+    expect(task?.kind === 'agent' ? task.stopReason : undefined).toBe('worker lost');
+    expect(cancellations).toContainEqual({ promptId: 'queued-steer' });
+    expect(cancellations).toContain(undefined);
   });
 
   it('registers a reviewer without a worktree', async () => {

@@ -54,6 +54,26 @@ const REVIEW_REQUEST_SCAN_LIMIT = 50;
 const REVIEW_HISTORY_ROUNDS = 5;
 const REVIEW_EXCERPT_MAX_CHARS = 8000;
 
+function stopReasonText(reason: unknown): string {
+  if (typeof reason === 'string') return reason;
+  if (reason instanceof Error) return reason.message;
+  if (reason === undefined || reason === null) return 'Tower agent stopped';
+  if (typeof reason === 'object') {
+    const message = (reason as { readonly message?: unknown }).message;
+    if (typeof message === 'string' && message.length > 0) return message;
+    try {
+      const json = JSON.stringify(reason);
+      if (json !== undefined) return json;
+    } catch {
+      return 'Tower agent stopped';
+    }
+  }
+  if (typeof reason === 'number' || typeof reason === 'boolean' || typeof reason === 'bigint') {
+    return String(reason);
+  }
+  return 'Tower agent stopped';
+}
+
 function truncateSection(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   return `${text.slice(0, maxChars)}\n…(truncated)`;
@@ -327,8 +347,9 @@ export class TowerSpawnOp implements ExecutableTool<TowerSpawnInput> {
               : undefined;
           timeoutHandle?.unref?.();
           setStop(({ reason, abandon }) => {
-            stopReason = typeof reason === 'string' ? reason : reason instanceof Error ? reason.message : undefined;
+            stopReason = stopReasonText(reason);
             controller.abort(reason);
+            this.cancelOrphanedWorkerTurns(handle.agentId, stopReason);
             forceHandle = setTimeout(() => {
               setFields();
               abandon({ output: stopReason ?? 'Tower agent stopped', isError: true });
@@ -359,7 +380,8 @@ export class TowerSpawnOp implements ExecutableTool<TowerSpawnInput> {
             },
             (error: unknown): ExecutableToolResult => {
               const status = timedOut ? 'timed_out' : signal.aborted ? 'killed' : 'failed';
-              stopReason ??= error instanceof Error ? error.message : String(error);
+              stopReason ??= stopReasonText(error);
+              this.cancelOrphanedWorkerTurns(handle.agentId, stopReason);
               terminal = { status, stopReason };
               setFields();
               return { output: stopReason, isError: true };
@@ -448,6 +470,22 @@ export class TowerSpawnOp implements ExecutableTool<TowerSpawnInput> {
       }
       throw error;
     }
+  }
+
+  private cancelOrphanedWorkerTurns(agentId: string, reason: string): void {
+    const child = this.agentLifecycle.handleOf(agentId);
+    if (child === undefined) return;
+    const loop = child.accessor.get(IAgentLoopService);
+    for (const entry of loop.snapshot().queue) {
+      const promptId = entry.attributes?.promptId;
+      if (promptId === undefined) continue;
+      const state = loop.promptHandle(promptId)?.state;
+      if (state === 'completed' || state === 'failed' || state === 'cancelled' || state === 'blocked') {
+        continue;
+      }
+      loop.cancel({ promptId }, reason);
+    }
+    loop.cancel(undefined, reason);
   }
 
   private async launch(
