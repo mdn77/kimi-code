@@ -128,4 +128,49 @@ describe('runTowerSandbox', () => {
     expect(result.stdout).toContain('[truncated');
     expect(result.stdout.length).toBeLessThan(200);
   });
+
+  it('blocks host-realm escapes through sleep return values', async () => {
+    const result = await runTowerSandbox(makeOptions(
+      "try { sleep(0).constructor.constructor('return process')(); return 'escaped'; } catch { return 'blocked'; }",
+    ));
+    expect(result.isError).toBe(false);
+    expect(result.returnValue).toBe('blocked');
+  });
+
+  it('cleans up un-awaited sleeps without leaking rejections', async () => {
+    const result = await runTowerSandbox(makeOptions('sleep(1000); return 1;'));
+    expect(result.isError).toBe(false);
+    expect(result.returnValue).toBe('1');
+    await Promise.resolve();
+  });
+
+  it('drains un-awaited tower calls before returning and swallows their rejections', async () => {
+    const finished: string[] = [];
+    const result = await runTowerSandbox(makeOptions('tower.flip(); tower.boom(); return 1;', {
+      methods: ['flip', 'boom'],
+      dispatch: async (method) => {
+        if (method === 'boom') throw new Error('kaboom');
+        await Promise.resolve();
+        finished.push(method);
+        return JSON.stringify({ ok: true });
+      },
+    }));
+    expect(result.isError).toBe(false);
+    expect(result.returnValue).toBe('1');
+    expect(finished).toEqual(['flip']);
+    await Promise.resolve();
+  });
+
+  it('scopes circular-reference tracking to each logged value', async () => {
+    const repeated = await runTowerSandbox(makeOptions(
+      'const shared = { v: 1 }; console.log(shared); console.log(shared);',
+    ));
+    expect(repeated.stdout.match(/"v": 1/g)).toHaveLength(2);
+    expect(repeated.stdout).not.toContain('[Circular]');
+
+    const circular = await runTowerSandbox(makeOptions(
+      'const c = {}; c.self = c; console.log(c);',
+    ));
+    expect(circular.stdout).toContain('[Circular]');
+  });
 });

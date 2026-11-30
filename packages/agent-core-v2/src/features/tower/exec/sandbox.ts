@@ -50,18 +50,19 @@ const BOOTSTRAP = `
   const hostLog = __hostLog;
   const hostDispatch = __hostDispatch;
   const hostMethods = __hostMethods;
-  const seen = new WeakSet();
-  const replacer = (_key, value) => {
-    if (typeof value === 'bigint') return String(value) + 'n';
-    if (value && typeof value === 'object') {
-      if (seen.has(value)) return '[Circular]';
-      seen.add(value);
-    }
-    return value;
-  };
+  const rawSleep = globalThis.sleep;
   const format = (value) => {
     if (typeof value === 'string') return value;
     if (value === undefined) return 'undefined';
+    const seen = new WeakSet();
+    const replacer = (_key, item) => {
+      if (typeof item === 'bigint') return String(item) + 'n';
+      if (item && typeof item === 'object') {
+        if (seen.has(item)) return '[Circular]';
+        seen.add(item);
+      }
+      return item;
+    };
     try {
       return JSON.stringify(value, replacer, 2) ?? String(value);
     } catch {
@@ -76,9 +77,24 @@ const BOOTSTRAP = `
       ]),
     ),
   );
-  const invoke = async (method, args) => {
-    const raw = await hostDispatch(method, JSON.stringify(args));
-    return raw === undefined ? undefined : JSON.parse(raw);
+  globalThis.sleep = (ms) => {
+    const promise = Promise.resolve().then(() => rawSleep(ms));
+    const swallow = () => {};
+    void promise.then(swallow, swallow);
+    return promise;
+  };
+  const pendingOps = new Set();
+  const invoke = (method, args) => {
+    const promise = (async () => {
+      const raw = await hostDispatch(method, JSON.stringify(args));
+      return raw === undefined ? undefined : JSON.parse(raw);
+    })();
+    pendingOps.add(promise);
+    const clear = () => {
+      pendingOps.delete(promise);
+    };
+    void promise.then(clear, clear);
+    return promise;
   };
   const api = {};
   for (const method of JSON.parse(hostMethods)) {
@@ -92,6 +108,10 @@ const BOOTSTRAP = `
     return Object.freeze(obj);
   };
   globalThis.tower = freeze(api);
+  Object.defineProperty(globalThis, '__drainTowerOps', {
+    value: () => Promise.allSettled([...pendingOps]).then(() => undefined),
+    configurable: true,
+  });
 })()
 `;
 
@@ -142,7 +162,7 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
 
   const sleep = protectHostFunction((ms: number) => {
     const duration = Math.max(0, Math.min(Number.isFinite(ms) ? ms : 0, budget.timeoutMs));
-    return new Promise<void>((resolve, reject) => {
+    const promise = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         pendingSleeps.delete(cancel);
         resolve();
@@ -154,6 +174,8 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
       };
       pendingSleeps.add(cancel);
     });
+    void promise.catch(() => {});
+    return promise;
   });
 
   const sandboxGlobal: Record<string, unknown> = {};
@@ -194,6 +216,12 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
       timeout: budget.syncTimeoutMs,
     }) as Promise<unknown>;
     const value = await Promise.race([execution, timeoutPromise]);
+    const drain = new Script('__drainTowerOps()', {
+      filename: 'tower-exec-drain.js',
+    }).runInContext(context, {
+      timeout: budget.syncTimeoutMs,
+    }) as Promise<unknown>;
+    await Promise.race([drain, timeoutPromise]);
     const returnValue =
       value === undefined
         ? undefined
@@ -229,6 +257,7 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
     signal.removeEventListener('abort', onAbort);
     for (const cancel of pendingSleeps) cancel();
     pendingSleeps.clear();
+    delete context['__drainTowerOps'];
   }
 }
 

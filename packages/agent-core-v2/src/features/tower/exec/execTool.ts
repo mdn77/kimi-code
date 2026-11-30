@@ -7,6 +7,7 @@ import { IAgentScopeContext } from '#/agent/scopeContext/scopeContext';
 import { IAgentToolExecutorService, type AgentToolExecutionHandler } from '#/agent/toolExecutor/toolExecutor';
 import { IAgentToolResultTruncationService } from '#/agent/toolResultTruncation/toolResultTruncation';
 import { ITowerRateLimitService } from '#/features/tower/towerRateLimit';
+import { mapWithConcurrency, TOWER_GIT_CONCURRENCY } from '#/features/tower/protocol/index';
 import { IAgentTowerService, TOWER_SANDBOX_OP_METADATA, TOWER_WORKER_PROFILE } from '#/features/tower/tower';
 import { MAIN_AGENT_ID } from '#/session/agentLifecycle/agentLifecycle';
 import { ISessionContext } from '#/session/sessionContext/sessionContext';
@@ -180,6 +181,7 @@ export class TowerExecTool implements ITowerExecTool {
       return { output: TOWER_MODE_USER_ENABLED_ONLY, isError: true };
     }
     const inflight = new Set<AgentToolExecutionHandler>();
+    const step = (ctx as ExecutableToolContext & { readonly step?: number }).step;
     let ops = 0;
     let sequence = 0;
 
@@ -205,6 +207,7 @@ export class TowerExecTool implements ITowerExecTool {
         action.toolName,
         parsed.data,
         ctx,
+        step,
         inflight,
         () => {
           sequence += 1;
@@ -279,13 +282,11 @@ export class TowerExecTool implements ITowerExecTool {
         const gate = await store.missionGate(state, mission, { activeAgentIds });
         return { missionId: mission.id, branch: mission.branch, ...gate };
       }
-      return Promise.all(
-        pending.map(async (mission) => ({
-          missionId: mission.id,
-          branch: mission.branch,
-          ...(await store.missionGate(state, mission, { activeAgentIds })),
-        })),
-      );
+      return mapWithConcurrency(pending, TOWER_GIT_CONCURRENCY, async (mission) => ({
+        missionId: mission.id,
+        branch: mission.branch,
+        ...(await store.missionGate(state, mission, { activeAgentIds })),
+      }));
     }
     if (method === 'inbox.list') {
       const options = (input ?? {}) as {
@@ -319,6 +320,7 @@ export class TowerExecTool implements ITowerExecTool {
     toolName: string,
     payload: unknown,
     ctx: ExecutableToolContext,
+    step: number | undefined,
     inflight: Set<AgentToolExecutionHandler>,
     nextCallId: () => string,
   ): Promise<TowerActionOutcome> {
@@ -332,6 +334,7 @@ export class TowerExecTool implements ITowerExecTool {
       {
         origin: 'loop',
         turnId: ctx.turnId,
+        ...(step === undefined ? {} : { step }),
         taskId: ctx.taskId,
         trace: ctx.trace,
         steerSignal: ctx.steerSignal,

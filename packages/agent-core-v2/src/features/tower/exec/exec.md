@@ -3,7 +3,8 @@ Run a JavaScript orchestration script in the Tower sandbox (main agent, Tower mo
 ## Rules
 
 - No file system, `process`, `require`, `fetch`, `eval`, or timers other than the provided `sleep(ms)`.
-- Budget: at most 64 `tower.*` calls per run, up to 500 stdout lines / 12,000 chars, 60s wall-clock by default (`timeout_ms` up to 120s).
+- Budget: at most 64 `tower.*` calls per run, up to 500 stdout lines / 12,000 chars, 60s wall-clock by default (`timeout_ms` up to 120s). The timeout covers synchronous execution and waits on `tower.*` calls; a busy loop that yields without awaiting `tower.*` or `sleep` cannot be preempted, so keep loops bounded or await between iterations.
+- Un-awaited `tower.*` calls are still drained before the script completes, but always `await` them when you need their result or error.
 - Actions run the real tower operations internally: merge gates, review bindings, scope checks, concurrency budget, branch leases, and the active permission mode all still apply. Never use a script to bypass human acceptance or infer approval.
 - Action methods resolve to `{ ok, output, fields, detached? }` (they do not throw on operational refusals — check `ok`/`output`). Read failures, invalid arguments, and budget/timeout errors throw.
 

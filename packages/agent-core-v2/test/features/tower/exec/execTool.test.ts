@@ -19,7 +19,7 @@ import { IAgentToolSelectService } from '#/agent/toolSelect/toolSelect';
 import { ToolCallStarted, ToolResultEvent } from '#/agent/toolExecutor/toolExecutorEvents';
 import { IEventBus } from '#/app/event/eventBus';
 import { IFlagService } from '#/app/flag/flag';
-import { TowerStore } from '#/features/tower/protocol/index';
+import { TowerStore, TOWER_GIT_CONCURRENCY } from '#/features/tower/protocol/index';
 import { IAgentTowerService, TOWER_FLAG_ID, TOWER_WORKER_PROFILE } from '#/features/tower/tower';
 import { _setTowerFeatureAssembledForTests } from '#/features/tower/towerFeature';
 import { ITowerExecTool } from '#/features/tower/exec/exec';
@@ -373,6 +373,71 @@ describe('TowerExecTool', () => {
       expect(JSON.parse(outputText(result))).toEqual({ note: true, done: true });
       const state = await store.load();
       expect(state.missions.find((m) => m.id === mission!.id)?.status).toBe('completed');
+    });
+  });
+
+  it('propagates the outer step to delegated ops so the batch scheduler serializes them', async (context) => {
+    await withTowerAgent(context, async (agent) => {
+      const spy = vi.spyOn(agent.get(IAgentToolExecutorService).executor, 'execute');
+      const ctxWithStep = Object.assign(execContext('exec_step'), { step: 7 });
+      const result = await executeTool(agent.get(ITowerExecTool), {
+        args: {
+          code: `
+            const input = { type: 'idea', title: 't', summary: 's', details: 'd', suggested_fix: 'f' };
+            const results = await Promise.all([tower.finding(input), tower.finding({ ...input, title: 't2' })]);
+            console.log(JSON.stringify(results.map(r => r.ok)));
+          `,
+        },
+        ...ctxWithStep,
+      });
+      expect(result.isError, outputText(result)).not.toBe(true);
+      expect(JSON.parse(outputText(result))).toEqual([true, true]);
+      const innerContexts = spy.mock.calls.map(([, callContext]) => callContext);
+      expect(innerContexts).toHaveLength(2);
+      expect(innerContexts.every((callContext) => callContext.step === 7)).toBe(true);
+    });
+  });
+
+  it('bounds gate evaluation concurrency across pending missions', async (context) => {
+    await withTowerAgent(context, async (agent, repo) => {
+      const store = new TowerStore(repo);
+      await store.plan(
+        Array.from({ length: TOWER_GIT_CONCURRENCY + 4 }, (_, index) => ({
+          title: `M${String(index + 1)} gate probe ${String(index)}`,
+          scope: [`src/m${String(index)}/**`],
+        })),
+      );
+      let active = 0;
+      let maximum = 0;
+      const gate = vi.spyOn(TowerStore.prototype, 'missionGate').mockImplementation(async () => {
+        active += 1;
+        maximum = Math.max(maximum, active);
+        await Promise.resolve();
+        await Promise.resolve();
+        active -= 1;
+        return {
+          ready: false,
+          noop: false,
+          blocks: [{ reason: 'not-completed', message: 'blocked' }],
+          observations: { baseTip: 'a', headTip: 'a', baseDirtyFiles: [] },
+        };
+      });
+      try {
+        const result = await executeTool(agent.get(ITowerExecTool), {
+          args: {
+            code: `
+              const gates = await tower.gate();
+              console.log(JSON.stringify(gates.length));
+            `,
+          },
+          ...execContext('exec_gate'),
+        });
+        expect(result.isError, outputText(result)).not.toBe(true);
+        expect(outputText(result)).toBe(String(TOWER_GIT_CONCURRENCY + 4));
+        expect(maximum).toBe(TOWER_GIT_CONCURRENCY);
+      } finally {
+        gate.mockRestore();
+      }
     });
   });
 
