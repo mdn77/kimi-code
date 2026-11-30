@@ -343,6 +343,8 @@ describe('TowerExecTool', () => {
 
       const workerExec = workerIx.createInstance(TowerExecTool);
       expect(workerExec.description).toContain('tower.complete');
+      expect(workerExec.description).toContain('findings: string');
+      expect(workerExec.description).not.toContain('## Example');
       expect(workerExec.description).not.toContain('tower.spawn({ name');
 
       const forbidden = await executeTool(workerExec, {
@@ -543,6 +545,18 @@ describe('TowerExecTool', () => {
         ...execContext('exec_gate_idle'),
       });
       expect(JSON.parse(outputText(settledGate))).not.toContain('worker-busy');
+    });
+  });
+
+  it('documents typed review and finding contracts without concrete payload examples', async (context) => {
+    await withTowerAgent(context, async (agent) => {
+      const description = agent.get(ITowerExecTool).description;
+      expect(description).toContain('findings: string');
+      expect(description).toContain('checks?: string[]');
+      expect(description).toContain('NOT an array');
+      expect(description).toContain('severity?: "low" | "medium" | "high" | "critical"');
+      expect(description).toContain('`suggested_fix` is required');
+      expect(description).not.toContain('## Examples');
     });
   });
 

@@ -3,33 +3,28 @@ Run a JavaScript script in the Tower worker sandbox. This is the ONLY tower prot
 ## Rules
 
 - No file system, `process`, `require`, `fetch`, `eval`, or timers other than `sleep(ms)`. Budget: 64 `tower.*` calls per run, 60s default (`timeout_ms` up to 120s).
-- Actions resolve to `{ ok, output, fields }` (check `ok`/`output` instead of catching operational refusals). Read failures and invalid arguments throw.
+- Actions resolve to `{ ok: boolean, output: string, fields }` (check `ok`/`output` instead of catching operational refusals). Read failures and invalid arguments throw.
+- Un-awaited `tower.*` calls are drained before the script completes; still `await` them whenever you need their result or error. Derive mission ids, task texts, and verdicts from your actual assignment and snapshot data.
 
-## Read API
+## Read API (no inbox-ack side effects)
 
-- `await tower.status()` → workspace/mission/roster snapshot for your caller.
-- `await tower.missions()` → `{ base, mode, caller, missions, roster }`.
-- `await tower.inbox.list({ limit?, include_read? })` → unread messages (or history) WITHOUT marking read: `{ messageId, from, to, subject, body, sentAt }`.
-- `await tower.inbox.ack({ message_ids })` → `{ remaining }`. Marks handled messages read.
+- `await tower.status()` → `{ initialized: boolean, stateLost?: boolean, active: boolean, state: { base, mode, missions, roster, recoveredAt? }, caller: string, gate, inbox: { count: number }, concurrency, recentActivity: string[] }`.
+- `await tower.missions()` → `{ base, mode, caller, recoveredAt?, missions, roster }`.
+- `await tower.inbox.list(options?: { limit?: number, include_read?: boolean })` → unread messages (or history) WITHOUT marking read: `Array<{ messageId, file, from, to, subject, body, sentAt, scope?, action? }>`.
+- `await tower.inbox.ack(input: { message_ids: string[] })` → `{ remaining: number }`. Marks handled messages read.
 
 ## Action API
 
-- `tower.mission({ id, status?, note?, blocker?, clear_blockers?, task_done?, task_drop?, task_drop_reason? })`
-  - No patch fields = read the mission file. Workers may update ONLY their own mission; `"merged"`, `"abandoned"`, and `scope` are tower-only. `task_drop` requires `task_drop_reason`.
-- `tower.send({ to, subject, body, scope?, action?, consent_ref? })` — `to` is `"tower"`, `"all"`, or a roster agent name. Escalate blockers/ambiguity to `"tower"` (`subject: "clarify-request"`); never ask the human directly.
-- `tower.finding({ type: "bug" | "improve" | "vuln" | "idea", title, severity?, summary, location?, details, suggested_fix })` — file out-of-scope discoveries instead of fixing them.
-- `tower.review({ target, status: "clean" | "p1-Nitems" | "p2-Nitems", merge: "merge" | "fix-then-merge" | "hold", findings, checks?, decision })` — reviewers only; stores notifications automatically (no manual `tower.send`).
-- `tower.complete({ report, key_artifacts? })` — workers only; refuses while unread inbox messages remain. `key_artifacts` is required for artifact missions.
-
-## Example
-
-```js
-const items = await tower.inbox.list();
-if (items.length) {
-  console.log(items.map(m => `${m.from}: ${m.subject}`).join('\n'));
-  await tower.inbox.ack({ message_ids: items.map(m => m.messageId) });
-}
-await tower.mission({ id: 'M1', task_done: 'implement' });
-const done = await tower.complete({ report: 'Implemented X, tests pass.' });
-console.log(done.output);
-```
+- `tower.mission(input: { id: string, status?: "planned" | "active" | "completed" | "blocked" | "paused" | "merged" | "abandoned", note?: string, blocker?: string, clear_blockers?: boolean, task_done?: string, task_drop?: string, task_drop_reason?: string })`
+  - Pass only `id` to read the mission file. Workers may update ONLY their own mission; `"merged"`, `"abandoned"`, and `scope` are tower-only.
+  - `task_done` / `task_drop`: single task-text substring (`string`, NOT an array). `task_drop` requires `task_drop_reason` (string).
+- `tower.send(input: { to: string, subject: string, body: string, scope?: string, action?: string, consent_ref?: string })` — `to` is `"tower"`, `"all"`, or a roster agent name. Escalate blockers/ambiguity to `"tower"` (`subject: "clarify-request"`); never ask the human directly.
+- `tower.finding(input: { type: "bug" | "improve" | "vuln" | "idea", title: string, severity?: "low" | "medium" | "high" | "critical", summary: string, location?: string, details: string, suggested_fix: string })` — file out-of-scope discoveries instead of fixing them; `suggested_fix` is required.
+- `tower.review(input: { target: string, status: "clean" | "p1-Nitems" | "p2-Nitems", merge: "merge" | "fix-then-merge" | "hold", findings: string, checks?: string[], decision: string })`
+  - Reviewers only; stores notifications automatically (no manual `tower.send`).
+  - `findings`: Markdown body of the `## Findings` section — a STRING, NOT an array. Pass `"None"` when clean.
+  - `checks`: verified checklist items as `string[]` (rendered as `- [x] ...`).
+  - `decision`: Markdown body of the `## Decision` section (string).
+- `tower.complete(input: { report: string, key_artifacts?: string[] })` — workers only; `report` must be non-empty; refuses while unread inbox messages remain. `key_artifacts` (committed repo-relative file paths) is required for artifact missions.
+- `tower.statusReport(input?: { limit?: number })` — human-readable status report (each detail list capped at `limit`, default 20).
+- `tower.inbox.read(input?: { limit?: number, include_read?: boolean })` — read messages as formatted text AND acknowledge the returned messages.

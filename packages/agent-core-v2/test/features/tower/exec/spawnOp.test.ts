@@ -1143,6 +1143,9 @@ describe('TowerSpawnOp', () => {
     expect(prompt).toContain("# The author's own account");
     expect(prompt).toContain('Rewrote the intro; tone kept friendly, internals left out.');
     expect(prompt).toContain('1. Intent');
+    expect(prompt).toContain('findings (string — Markdown body of ## Findings, NOT an array');
+    expect(prompt).toContain('checks (optional string[]');
+    expect(prompt).toContain('decision (string — Markdown body of ## Decision');
     expect(prompt).toContain('Standard review-result notifications are stored automatically');
     expect(prompt).not.toContain('Notify the author with TowerSend');
   });
