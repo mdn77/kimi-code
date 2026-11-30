@@ -1,0 +1,131 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import {
+  runTowerSandbox,
+  type RunTowerSandboxOptions,
+} from '#/features/tower/exec/sandbox';
+
+function makeOptions(
+  code: string,
+  overrides: Partial<RunTowerSandboxOptions> = {},
+): RunTowerSandboxOptions {
+  return {
+    code,
+    methods: ['echo', 'inbox.list', 'hang'],
+    dispatch: async (method, argsJson) => {
+      if (method === 'hang') return new Promise<string>(() => {});
+      const args = JSON.parse(argsJson) as unknown[];
+      if (method === 'inbox.list') {
+        return JSON.stringify([
+          { messageId: 'm1', body: 'x'.repeat(2000) },
+          { messageId: 'm2', body: 'y'.repeat(2000) },
+        ]);
+      }
+      return JSON.stringify({ method, args });
+    },
+    signal: new AbortController().signal,
+    budget: { timeoutMs: 500, syncTimeoutMs: 100, maxOutputChars: 500 },
+    onInterrupt: () => {},
+    ...overrides,
+  };
+}
+
+describe('runTowerSandbox', () => {
+  it('captures console.log and return values', async () => {
+    const result = await runTowerSandbox(makeOptions(
+      "console.log('hello', { a: 1 });\nreturn { count: 2 };",
+    ));
+    expect(result.isError).toBe(false);
+    expect(result.stdout).toContain('hello');
+    expect(result.stdout).toContain('"a": 1');
+    expect(result.returnValue).toContain('"count": 2');
+  });
+
+  it('distills structured dispatch results inside the sandbox', async () => {
+    const result = await runTowerSandbox(makeOptions(
+      `const items = await tower.inbox.list({ limit: 10 });
+       console.log(JSON.stringify(items.map(m => m.messageId)));
+       return items.length;`,
+    ));
+    expect(result.isError).toBe(false);
+    expect(result.stdout).toBe('["m1","m2"]');
+    expect(result.stdout).not.toContain('xxxx');
+    expect(result.returnValue).toBe('2');
+  });
+
+  it('does not expose ambient host globals', async () => {
+    const result = await runTowerSandbox(makeOptions(
+      `console.log(JSON.stringify({
+         process: typeof process,
+         require: typeof require,
+         fetch: typeof fetch,
+         setTimeout: typeof setTimeout,
+         setInterval: typeof setInterval,
+         Buffer: typeof Buffer,
+       }));`,
+    ));
+    expect(result.isError).toBe(false);
+    expect(JSON.parse(result.stdout)).toEqual({
+      process: 'undefined',
+      require: 'undefined',
+      fetch: 'undefined',
+      setTimeout: 'undefined',
+      setInterval: 'undefined',
+      Buffer: 'undefined',
+    });
+  });
+
+  it('blocks eval and dynamic code generation escapes', async () => {
+    for (const code of [
+      "eval('1 + 1')",
+      "Function('return 1')()",
+      "tower.echo.constructor('return process')()",
+      "(async () => {}).constructor('return process')()",
+    ]) {
+      const result = await runTowerSandbox(makeOptions(code));
+      expect(result.isError, code).toBe(true);
+    }
+  });
+
+  it('stops synchronous infinite loops with the sync timeout', async () => {
+    const onInterrupt = vi.fn();
+    const result = await runTowerSandbox(makeOptions('while (true) {}', { onInterrupt }));
+    expect(result.isError).toBe(true);
+    expect(result.errorMessage).toContain('Script execution timed out');
+    expect(onInterrupt).toHaveBeenCalledOnce();
+  });
+
+  it('enforces the wall-clock timeout on hung async calls and interrupts', async () => {
+    const onInterrupt = vi.fn();
+    const result = await runTowerSandbox(makeOptions('await tower.hang();', {
+      onInterrupt,
+      budget: { timeoutMs: 50, syncTimeoutMs: 100, maxOutputChars: 500 },
+    }));
+    expect(result.isError).toBe(true);
+    expect(result.errorMessage).toContain('timed out after 50ms');
+    expect(onInterrupt).toHaveBeenCalledWith('tower exec timed out after 50ms');
+  });
+
+  it('aborts promptly when the outer signal fires', async () => {
+    const controller = new AbortController();
+    const onInterrupt = vi.fn();
+    setTimeout(() => controller.abort(new Error('user cancelled')), 10);
+    const result = await runTowerSandbox(makeOptions('await tower.hang();', {
+      onInterrupt,
+      signal: controller.signal,
+    }));
+    expect(result.isError).toBe(true);
+    expect(onInterrupt).toHaveBeenCalled();
+  });
+
+  it('truncates oversized stdout', async () => {
+    const result = await runTowerSandbox(makeOptions(
+      "console.log('a'.repeat(1000));",
+      { budget: { timeoutMs: 500, syncTimeoutMs: 100, maxOutputChars: 100 } },
+    ));
+    expect(result.isError).toBe(false);
+    expect(result.truncated).toBe(true);
+    expect(result.stdout).toContain('[truncated');
+    expect(result.stdout.length).toBeLessThan(200);
+  });
+});

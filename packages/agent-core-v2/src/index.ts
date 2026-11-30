@@ -391,6 +391,7 @@ export * from '#/features/tower/towerService';
 export * from '#/features/tower/towerRateLimit';
 export * from '#/features/tower/towerRateLimitService';
 export * from '#/features/tower/tools/init/init';
+export * from '#/features/tower/tools/exec/exec';
 export * from '#/features/tower/tools/plan/plan';
 export * from '#/features/tower/tools/spawn/spawn';
 export * from '#/features/tower/tools/merge/merge';

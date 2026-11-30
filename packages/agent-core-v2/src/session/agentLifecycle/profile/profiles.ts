@@ -37,6 +37,7 @@ const AGENT_TOOLS = [
   'SetGoalBudget',
   'UpdateGoal',
   'TowerInit',
+  'TowerExec',
   'TowerPlan',
   'TowerSpawn',
   'TowerMerge',

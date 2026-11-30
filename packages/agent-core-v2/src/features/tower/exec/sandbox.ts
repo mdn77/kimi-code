@@ -1,0 +1,248 @@
+import { createContext, Script } from 'node:vm';
+
+export const TOWER_EXEC_SYNC_TIMEOUT_MS = 5_000;
+export const TOWER_EXEC_DEFAULT_TIMEOUT_MS = 60_000;
+export const TOWER_EXEC_MAX_TIMEOUT_MS = 120_000;
+export const TOWER_EXEC_MAX_OUTPUT_CHARS = 12_000;
+export const TOWER_EXEC_MAX_STDOUT_LINES = 500;
+
+export interface TowerSandboxBudget {
+  readonly timeoutMs: number;
+  readonly syncTimeoutMs: number;
+  readonly maxOutputChars: number;
+}
+
+export interface TowerSandboxResult {
+  readonly stdout: string;
+  readonly returnValue?: string;
+  readonly isError: boolean;
+  readonly errorMessage?: string;
+  readonly truncated: boolean;
+}
+
+export interface RunTowerSandboxOptions {
+  readonly code: string;
+  readonly methods: readonly string[];
+  readonly dispatch: (method: string, argsJson: string) => Promise<string | undefined>;
+  readonly signal: AbortSignal;
+  readonly budget: TowerSandboxBudget;
+  readonly onInterrupt: (reason: string) => void;
+}
+
+type HostFunction = (this: unknown, ...args: never[]) => unknown;
+
+function protectHostFunction<T extends HostFunction>(fn: T): T {
+  return new Proxy(fn, {
+    apply: (target, _thisArg, args): unknown => Reflect.apply(target, undefined, args) as unknown,
+    get: (target, prop, receiver) => {
+      if (prop === 'constructor' || prop === 'prototype' || prop === '__proto__') return undefined;
+      return Reflect.get(target, prop, receiver);
+    },
+    getPrototypeOf: () => null,
+    setPrototypeOf: () => false,
+    defineProperty: () => false,
+  });
+}
+
+const BOOTSTRAP = `
+(() => {
+  'use strict';
+  const hostLog = __hostLog;
+  const hostDispatch = __hostDispatch;
+  const hostMethods = __hostMethods;
+  const seen = new WeakSet();
+  const replacer = (_key, value) => {
+    if (typeof value === 'bigint') return String(value) + 'n';
+    if (value && typeof value === 'object') {
+      if (seen.has(value)) return '[Circular]';
+      seen.add(value);
+    }
+    return value;
+  };
+  const format = (value) => {
+    if (typeof value === 'string') return value;
+    if (value === undefined) return 'undefined';
+    try {
+      return JSON.stringify(value, replacer, 2) ?? String(value);
+    } catch {
+      return String(value);
+    }
+  };
+  globalThis.console = Object.freeze(
+    Object.fromEntries(
+      ['log', 'info', 'warn', 'error', 'debug'].map((level) => [
+        level,
+        (...args) => hostLog(level, args.map(format).join(' ')),
+      ]),
+    ),
+  );
+  const invoke = async (method, args) => {
+    const raw = await hostDispatch(method, JSON.stringify(args));
+    return raw === undefined ? undefined : JSON.parse(raw);
+  };
+  const api = {};
+  for (const method of JSON.parse(hostMethods)) {
+    const parts = method.split('.');
+    let cursor = api;
+    for (const part of parts.slice(0, -1)) cursor = cursor[part] ??= {};
+    cursor[parts[parts.length - 1]] = (...args) => invoke(method, args);
+  }
+  const freeze = (obj) => {
+    for (const key of Object.keys(obj)) freeze(obj[key]);
+    return Object.freeze(obj);
+  };
+  globalThis.tower = freeze(api);
+})()
+`;
+
+function truncateText(text: string, maxChars: number): { text: string; truncated: boolean } {
+  if (text.length <= maxChars) return { text, truncated: false };
+  return {
+    text: `${text.slice(0, maxChars)}\n… [truncated ${String(text.length - maxChars)} chars]`,
+    truncated: true,
+  };
+}
+
+class SandboxTimeoutError extends Error {}
+
+export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<TowerSandboxResult> {
+  const { code, methods, dispatch, signal, budget, onInterrupt } = options;
+  const lines: string[] = [];
+  let truncated = false;
+  let interruptedReason: string | undefined;
+  const pendingSleeps = new Set<() => void>();
+
+  const interrupt = (reason: string): void => {
+    if (interruptedReason !== undefined) return;
+    interruptedReason = reason;
+    onInterrupt(reason);
+    for (const cancel of pendingSleeps) cancel();
+    pendingSleeps.clear();
+  };
+
+  const hostLog = protectHostFunction((_level: string, line: string) => {
+    if (lines.length >= TOWER_EXEC_MAX_STDOUT_LINES) {
+      truncated = true;
+      return;
+    }
+    lines.push(line);
+  });
+
+  const hostDispatch = protectHostFunction(async (method: string, argsJson: string) => {
+    if (interruptedReason !== undefined) {
+      throw new SandboxTimeoutError(interruptedReason);
+    }
+    if (typeof method !== 'string' || typeof argsJson !== 'string') {
+      throw new TypeError('tower api arguments must be JSON serializable');
+    }
+    return dispatch(method, argsJson);
+  });
+
+  const hostMethods = JSON.stringify(methods);
+
+  const sleep = protectHostFunction((ms: number) => {
+    const duration = Math.max(0, Math.min(Number.isFinite(ms) ? ms : 0, budget.timeoutMs));
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingSleeps.delete(cancel);
+        resolve();
+      }, duration);
+      const cancel = (): void => {
+        clearTimeout(timer);
+        pendingSleeps.delete(cancel);
+        reject(new SandboxTimeoutError(interruptedReason ?? 'sleep interrupted'));
+      };
+      pendingSleeps.add(cancel);
+    });
+  });
+
+  const sandboxGlobal: Record<string, unknown> = {};
+  const context = createContext(sandboxGlobal, {
+    codeGeneration: { strings: false, wasm: false },
+  });
+  context['__hostLog'] = hostLog;
+  context['__hostDispatch'] = hostDispatch;
+  context['__hostMethods'] = hostMethods;
+  context['sleep'] = sleep;
+  new Script(BOOTSTRAP, { filename: 'tower-exec-bootstrap.js' }).runInContext(context, {
+    timeout: budget.syncTimeoutMs,
+  });
+  delete context['__hostLog'];
+  delete context['__hostDispatch'];
+  delete context['__hostMethods'];
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onAbort = (): void => {
+    interrupt('tower exec aborted');
+  };
+  if (signal.aborted) onAbort();
+  else signal.addEventListener('abort', onAbort, { once: true });
+
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      interrupt(`tower exec timed out after ${String(budget.timeoutMs)}ms`);
+      reject(new SandboxTimeoutError(interruptedReason));
+    }, budget.timeoutMs);
+  });
+
+  try {
+    if (interruptedReason !== undefined) throw new SandboxTimeoutError(interruptedReason);
+    const script = new Script(`(async () => {\n${code}\n})()`, {
+      filename: 'tower-exec.js',
+    });
+    const execution = script.runInContext(context, {
+      timeout: budget.syncTimeoutMs,
+    }) as Promise<unknown>;
+    const value = await Promise.race([execution, timeoutPromise]);
+    const returnValue =
+      value === undefined
+        ? undefined
+        : await Promise.race([
+            Promise.resolve(
+              formatReturnValue(context, value, budget.syncTimeoutMs),
+            ),
+            timeoutPromise,
+          ]);
+    const stdout = truncateText(lines.join('\n'), budget.maxOutputChars);
+    const clippedReturn =
+      returnValue === undefined
+        ? undefined
+        : truncateText(returnValue, Math.max(0, budget.maxOutputChars - stdout.text.length));
+    return {
+      stdout: stdout.text,
+      returnValue: clippedReturn?.text,
+      isError: false,
+      truncated: truncated || stdout.truncated || (clippedReturn?.truncated ?? false),
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (interruptedReason === undefined) onInterrupt(message);
+    const stdout = truncateText(lines.join('\n'), budget.maxOutputChars);
+    return {
+      stdout: stdout.text,
+      isError: true,
+      errorMessage: message,
+      truncated: truncated || stdout.truncated,
+    };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    signal.removeEventListener('abort', onAbort);
+    for (const cancel of pendingSleeps) cancel();
+    pendingSleeps.clear();
+  }
+}
+
+function formatReturnValue(
+  context: ReturnType<typeof createContext>,
+  value: unknown,
+  syncTimeoutMs: number,
+): string | undefined {
+  context['__returnValue'] = value;
+  try {
+    return new Script(
+      "typeof __returnValue === 'string' ? __returnValue : (JSON.stringify(__returnValue, null, 2) ?? String(__returnValue))",
+    ).runInContext(context, { timeout: syncTimeoutMs }) as string;
+  } finally {
+    delete context['__returnValue'];
+  }
+}

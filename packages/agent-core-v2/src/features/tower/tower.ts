@@ -1,6 +1,7 @@
 import { createDecorator } from "#/_base/di/instantiation";
 
 export const TOWER_TOOL_NAMES = [
+  'TowerExec',
   'TowerPlan',
   'TowerSpawn',
   'TowerMerge',

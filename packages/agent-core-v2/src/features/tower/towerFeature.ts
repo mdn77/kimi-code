@@ -16,6 +16,8 @@ import { ITowerRateLimitService } from './towerRateLimit';
 import { TowerRateLimitService } from './towerRateLimitService';
 import { ITowerCompleteTool } from './tools/complete/complete';
 import { TowerCompleteTool } from './tools/complete/completeTool';
+import { ITowerExecTool } from './tools/exec/exec';
+import { TowerExecTool } from './tools/exec/execTool';
 import { ITowerFindingTool } from './tools/finding/finding';
 import { TowerFindingTool } from './tools/finding/findingTool';
 import { ITowerInboxTool } from './tools/inbox/inbox';
@@ -50,6 +52,7 @@ interface TowerToolContribution {
 
 export const TOWER_TOOL_CONTRIBUTIONS: readonly TowerToolContribution[] = [
   { id: ITowerInitTool, ctor: TowerInitTool, name: 'TowerInit' },
+  { id: ITowerExecTool, ctor: TowerExecTool, name: 'TowerExec' },
   { id: ITowerPlanTool, ctor: TowerPlanTool, name: 'TowerPlan' },
   { id: ITowerSpawnTool, ctor: TowerSpawnTool, name: 'TowerSpawn' },
   { id: ITowerMergeTool, ctor: TowerMergeTool, name: 'TowerMerge' },
