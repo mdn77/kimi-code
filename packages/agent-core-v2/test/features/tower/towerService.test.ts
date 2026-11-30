@@ -1583,7 +1583,6 @@ describe('AgentTowerService', () => {
       await tower.enter();
 
       expect(tower.isActive).toBe(true);
-      expect(registeredTowerToolNames(ix)).toEqual([...SORTED_TOWER_MODE_TOOLS]);
       expect(ownerExit).toHaveBeenCalledTimes(1);
     } finally {
       await rm(repo, { recursive: true, force: true });
@@ -1656,7 +1655,6 @@ describe('AgentTowerService', () => {
       await tower.enter();
 
       expect(tower.isActive).toBe(true);
-      expect(registeredTowerToolNames(ix)).toEqual([...SORTED_TOWER_MODE_TOOLS]);
     } finally {
       await rm(repo, { recursive: true, force: true });
     }
@@ -1838,30 +1836,21 @@ describe('AgentTowerService', () => {
     expect(tower.isActive).toBe(false);
   });
 
-  it('enter registers the tower tool set as deferred on the main agent; exit unregisters it', async () => {
+  it('enter and exit flip only tower state and never register or unregister tools', async () => {
     const tower = ix.get(IAgentTowerService);
     const registry = ix.get(IAgentToolRegistryService);
+    const registerSpy = vi.spyOn(registry, 'register');
+    const unregisterSpy = vi.spyOn(registry, 'unregister');
 
-    await tower.enter();
-    expect(registry.list().map((tool) => tool.name)).toEqual([...SORTED_TOWER_MODE_TOOLS]);
-    expect(registry.list().every((tool) => tool.source === 'builtin' && tool.disclosure === 'deferred')).toBe(true);
-
+    await expect(tower.enter()).resolves.toEqual({ entered: true });
+    expect(tower.isActive).toBe(true);
     await tower.exit();
-    expect(registry.list()).toEqual([]);
+    expect(tower.isActive).toBe(false);
+    await expect(tower.enter()).resolves.toEqual({ entered: true });
+    expect(tower.isActive).toBe(true);
 
-    await tower.enter();
-    expect(registry.list().map((tool) => tool.name)).toEqual([...SORTED_TOWER_MODE_TOOLS]);
-  });
-
-  it('repeated enter keeps exactly one deferred registration per tower tool', async () => {
-    const tower = ix.get(IAgentTowerService);
-    const registry = ix.get(IAgentToolRegistryService);
-
-    await tower.enter();
-    await tower.enter();
-
-    expect(registry.list().map((tool) => tool.name)).toEqual([...SORTED_TOWER_MODE_TOOLS]);
-    expect(registry.list().every((tool) => tool.disclosure === 'deferred')).toBe(true);
+    expect(registerSpy).not.toHaveBeenCalled();
+    expect(unregisterSpy).not.toHaveBeenCalled();
   });
 
   it('enter reports not-main-agent and is inert on a non-main agent', async () => {
@@ -1943,7 +1932,6 @@ describe('AgentTowerService', () => {
       records,
     );
 
-    expect(registeredTowerToolNames(ix2)).toEqual([...SORTED_TOWER_MODE_TOOLS]);
     expect(events).toContainEqual({ type: 'agent.status.updated', towerMode: true });
   });
 
@@ -1961,14 +1949,12 @@ describe('AgentTowerService', () => {
     expect(tower.isActive).toBe(false);
   });
 
-  it('keeps the tower tool registrations across profile status updates', async () => {
+  it('keeps tower mode active across profile status updates', async () => {
     const tower = ix.get(IAgentTowerService);
     await tower.enter();
-    expect(registeredTowerToolNames(ix)).toEqual([...SORTED_TOWER_MODE_TOOLS]);
 
     publishAsMain(ix, new AgentStatusUpdated({ agentId: 'main' }));
 
-    expect(registeredTowerToolNames(ix)).toEqual([...SORTED_TOWER_MODE_TOOLS]);
     expect(tower.isActive).toBe(true);
   });
 
@@ -2279,8 +2265,7 @@ describe('AgentTowerService', () => {
       );
 
       expect(restored.isActive).toBe(true);
-      expect(registeredTowerToolNames(ix2)).toEqual([...SORTED_TOWER_MODE_TOOLS]);
-      expect(events).not.toContainEqual({ type: 'agent.status.updated', towerMode: false });
+        expect(events).not.toContainEqual({ type: 'agent.status.updated', towerMode: false });
       const state = await new TowerStore(repo).load();
       expect(state.sessionId).toBe('session-fork');
       expect(state.roster.agents).toEqual([]);
@@ -2605,7 +2590,6 @@ describe('AgentTowerService', () => {
     );
 
     expect(restored.isActive).toBe(true);
-    expect(registeredTowerToolNames(ix2)).toEqual([...SORTED_TOWER_MODE_TOOLS]);
     expect(events).not.toContainEqual({ type: 'agent.status.updated', towerMode: false });
   });
 
@@ -4434,7 +4418,7 @@ describe('TowerModeInjection', () => {
       .list()
       .filter((tool) => TOWER_MODE_TOOLS.includes(tool.name));
     expect(towerTools.map((tool) => tool.name).toSorted()).toEqual([...SORTED_TOWER_MODE_TOOLS]);
-    expect(towerTools.every((tool) => tool.disclosure === 'deferred')).toBe(true);
+    expect(towerTools.every((tool) => tool.disclosure === undefined)).toBe(true);
     await injectDynamic(ctx);
 
     expect(towerReminderMessages(context)).toHaveLength(3);
@@ -4443,9 +4427,9 @@ describe('TowerModeInjection', () => {
 
 });
 
-describe('tower deferred tools — dynamic loading', () => {
-  it('announces <tools_added> on enter and <tools_removed> on exit for a dynamically-loaded-tools model', async (context) => {
-    const cwd = await mkdtemp(join(tmpdir(), 'tower-dynamic-'));
+describe('tower tools — static baseline', () => {
+  it('keeps TowerExec inline in request tools across enter and exit without dynamic announcements', async (context) => {
+    const cwd = await mkdtemp(join(tmpdir(), 'tower-static-'));
     try {
       const fixtures = testkitAgentFixtures(
         appService(IFlagService, stubFlag((id) => id === TOWER_FLAG_ID)),
@@ -4468,13 +4452,14 @@ describe('tower deferred tools — dynamic loading', () => {
           await agent.rpc.setPermission({ mode: 'yolo' });
           const viewText = (index: number): string =>
             model.requests('main')[index]!.view.messages.map((message) => message.text).join('\n');
+          const requestToolNames = (index: number): string[] =>
+            model.requests('main')[index]!.view.tools.map((tool) => tool.name);
 
           model.script(say('before tower'));
           await agent.rpc.prompt({ input: [{ type: 'text', text: 'hello' }] });
           await agent.untilTurnEnd();
-          expect(
-            model.requests('main')[0]!.view.tools.map((tool) => tool.name),
-          ).not.toContain('TowerExec');
+          const beforeTools = requestToolNames(0);
+          expect(beforeTools).toContain('TowerExec');
 
           const tower = agent.get(IAgentTowerService);
           await tower.enter();
@@ -4483,12 +4468,8 @@ describe('tower deferred tools — dynamic loading', () => {
           await agent.rpc.prompt({ input: [{ type: 'text', text: 'start the fleet' }] });
           await agent.untilTurnEnd();
 
-          const addedText = viewText(1);
-          expect(addedText).toContain('<tools_added>');
-          expect(addedText).toContain('TowerExec');
-          expect(
-            model.requests('main')[1]!.view.tools.map((tool) => tool.name),
-          ).not.toContain('TowerExec');
+          expect(viewText(1)).not.toContain('<tools_added>');
+          expect(requestToolNames(1)).toEqual(beforeTools);
 
           await tower.exit();
 
@@ -4496,9 +4477,8 @@ describe('tower deferred tools — dynamic loading', () => {
           await agent.rpc.prompt({ input: [{ type: 'text', text: 'back to normal' }] });
           await agent.untilTurnEnd();
 
-          const removedText = viewText(2);
-          expect(removedText).toContain('<tools_removed>');
-          expect(removedText).toContain('TowerExec');
+          expect(viewText(2)).not.toContain('<tools_removed>');
+          expect(requestToolNames(2)).toEqual(beforeTools);
         });
       });
     } finally {

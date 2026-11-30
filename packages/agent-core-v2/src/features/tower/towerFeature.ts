@@ -2,6 +2,7 @@ import { ScopeActivation } from '#/_base/di/instantiation';
 import type { ServicesAccessor } from '#/_base/di/instantiation';
 import { AgentToolContribution } from '#/agent/toolRegistry/toolContribution';
 import { IAgentLoopService } from '#/agent/loop/loop';
+import { IAgentScopeContext } from '#/agent/scopeContext/scopeContext';
 import { IFlagService } from '#/app/flag/flag';
 import { LifecycleScope } from '#/app/scopes';
 import { Feature } from '#/features/feature';
@@ -18,8 +19,11 @@ export const TOWER_TOOL_CONTRIBUTIONS = [
   { id: ITowerExecTool, ctor: TowerExecTool, name: 'TowerExec' },
 ] as const;
 
-function isTowerWorkerProfile(accessor: ServicesAccessor): boolean {
-  return accessor.get(IAgentLoopService).data().profileName === TOWER_WORKER_PROFILE;
+function isTowerHostAgent(accessor: ServicesAccessor): boolean {
+  return (
+    accessor.get(IAgentScopeContext).agentId === 'main' ||
+    accessor.get(IAgentLoopService).data().profileName === TOWER_WORKER_PROFILE
+  );
 }
 
 export class TowerFeature extends Feature {
@@ -44,7 +48,7 @@ export class TowerFeature extends Feature {
       options: {
         name: 'TowerExec',
         domain: 'tower',
-        when: isTowerWorkerProfile,
+        when: isTowerHostAgent,
       },
     });
     this.contributeProfiles([TOWER_WORKER_PROFILE_DEF]);

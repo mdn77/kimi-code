@@ -112,6 +112,7 @@ describe('TowerFeature — experimental flag gating', () => {
     const agent = host.child(LifecycleScope.Agent, 'agent-1');
     const records = collectionViewOf(agent, AgentToolContribution).items;
     expect(records.map((record) => record.options.name)).toEqual(['TowerExec']);
+    expect(records[0]!.options.disclosure).toBeUndefined();
     expect(
       records
         .filter((record) => record.options.when !== undefined)

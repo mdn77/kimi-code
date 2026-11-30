@@ -75,6 +75,7 @@ async function withTowerAgent(
     readonly permission?: 'auto' | 'manual';
     readonly approval?: IAgentToolApprovalService;
     readonly initialize?: boolean;
+    readonly enter?: boolean;
   } = {},
 ): Promise<void> {
   const repo = await mkdtemp(join(tmpdir(), 'tower-exec-'));
@@ -95,7 +96,7 @@ async function withTowerAgent(
         await agent.restorePersisted();
         await agent.get(IAgentLoopService).bindProfile({ profile: 'agent', model: 'mock-model' });
         await agent.rpc.setPermission({ mode: opts.permission ?? 'auto' });
-        await agent.get(IAgentTowerService).enter();
+        if (opts.enter !== false) await agent.get(IAgentTowerService).enter();
         if (opts.initialize !== false) {
           await new TowerStore(repo).init(agent.get(ISessionContext).sessionId);
         }
@@ -121,24 +122,45 @@ function execContext(toolCallId = 'exec_1'): Pick<
 }
 
 describe('TowerExecTool', () => {
-  it('registers only TowerExec on tower entry and unregisters on exit, never exposing legacy tools', async (context) => {
+  it('keeps TowerExec statically in the model baseline across tower exit/re-enter and disclosure changes, gating only execution', async (context) => {
     await withTowerAgent(context, async (agent) => {
       const registry = agent.get(IAgentToolRegistryService);
-      expect(registry.resolve('TowerExec')).toBeDefined();
+      const select = agent.get(IAgentToolSelectService);
+      const tower = agent.get(IAgentTowerService);
+
+      expect(tower.isActive).toBe(false);
+      expect(registry.resolve('TowerExec')?.deferred).toBeUndefined();
       for (const name of LEGACY_TOWER_TOOL_NAMES) {
         expect(registry.resolve(name), name).toBeUndefined();
       }
-      const modelToolNames = agent
-        .get(IAgentToolSelectService)
-        .defaultTools(false)
-        .map((tool) => tool.name);
-      expect(modelToolNames).toContain('TowerExec');
-      for (const name of LEGACY_TOWER_TOOL_NAMES) {
-        expect(modelToolNames, name).not.toContain(name);
+      for (const disclosure of [false, true]) {
+        const tools = select.requestTools(select.defaultTools(disclosure), disclosure);
+        expect(
+          tools.some((tool) => tool.name === 'TowerExec' && tool.deferred !== true),
+          `disclosure=${String(disclosure)}`,
+        ).toBe(true);
+        for (const name of LEGACY_TOWER_TOOL_NAMES) {
+          expect(tools.map((tool) => tool.name), name).not.toContain(name);
+        }
       }
-      await agent.get(IAgentTowerService).exit();
-      expect(registry.resolve('TowerExec')).toBeUndefined();
-    }, { initialize: false });
+
+      const inactiveCall = await executeTool(agent.get(ITowerExecTool), {
+        args: { code: "console.log('x');" },
+        ...execContext('exec_inactive'),
+      });
+      expect(inactiveCall.isError).toBe(true);
+      expect(outputText(inactiveCall)).toContain('tower mode is not active');
+
+      await tower.enter();
+      await tower.exit();
+      await tower.enter();
+
+      expect(registry.resolve('TowerExec')).toBeDefined();
+      for (const disclosure of [false, true]) {
+        const tools = select.requestTools(select.defaultTools(disclosure), disclosure);
+        expect(tools.some((tool) => tool.name === 'TowerExec' && tool.deferred !== true)).toBe(true);
+      }
+    }, { enter: false, initialize: false });
   });
 
   it('distills status, missions, and gate into a compact summary', async (context) => {
