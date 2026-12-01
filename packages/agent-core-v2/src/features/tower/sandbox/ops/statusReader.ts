@@ -14,7 +14,6 @@ import {
 
 import { callerName, runningTowerAgentIds } from './support';
 
-const INBOX_COUNT_LIMIT = 1000;
 const RECENT_LOG_LINES = 10;
 const SUMMARY_DEATH_WARNING_LIMIT = 10;
 
@@ -24,12 +23,22 @@ export interface TowerStatusConcurrency {
   readonly blockedUntil: number | null;
 }
 
-export interface TowerStatusState {
+export interface TowerStateView {
   readonly base: TowerState['base'];
   readonly mode: TowerState['mode'];
   readonly recoveredAt?: string;
   readonly missions: TowerState['missions'];
   readonly roster: TowerState['roster'];
+}
+
+function towerStateView(state: TowerState): TowerStateView {
+  return {
+    base: state.base,
+    mode: state.mode,
+    ...(state.recoveredAt === undefined ? {} : { recoveredAt: state.recoveredAt }),
+    missions: state.missions,
+    roster: state.roster,
+  };
 }
 
 export interface TowerStatusReview {
@@ -60,14 +69,13 @@ export interface TowerDeathWarning {
   readonly message: string;
 }
 
-export interface InitializedTowerStatus {
+export interface InitializedTowerStatus extends TowerStateView {
   readonly active: boolean;
   readonly initialized: true;
-  readonly state: TowerStatusState;
   readonly caller: string;
   readonly gate: readonly TowerStatusGate[];
   readonly deathWarnings: readonly TowerDeathWarning[];
-  readonly inbox: { readonly count: number };
+  readonly inbox: { readonly unread: number; readonly total: number };
   readonly concurrency: TowerStatusConcurrency;
   readonly recentActivity: readonly string[];
 }
@@ -124,23 +132,17 @@ export async function readTowerStatus(input: ReadTowerStatusInput): Promise<Towe
       };
     },
   );
-  const inbox = await store.readInbox(caller, INBOX_COUNT_LIMIT);
+  const inbox = await store.inboxCounts(caller);
   const concurrency = input.concurrency();
   const recentActivity = await store.recentLog(RECENT_LOG_LINES);
   return {
+    ...towerStateView(state),
     active: input.active,
     initialized: true,
-    state: {
-      base: state.base,
-      mode: state.mode,
-      recoveredAt: state.recoveredAt,
-      missions: state.missions,
-      roster: state.roster,
-    },
     caller,
     gate,
     deathWarnings: towerDeathWarnings(state),
-    inbox: { count: inbox.length },
+    inbox,
     concurrency,
     recentActivity,
   };
@@ -149,23 +151,12 @@ export async function readTowerStatus(input: ReadTowerStatusInput): Promise<Towe
 export async function readTowerMissions(input: {
   readonly cwd: string;
   readonly agentId: string;
-}): Promise<{
-  readonly base: string;
-  readonly mode: TowerState['mode'];
-  readonly caller: string;
-  readonly recoveredAt?: string;
-  readonly missions: TowerState['missions'];
-  readonly roster: TowerState['roster'];
-}> {
+}): Promise<TowerStateView & { readonly caller: string }> {
   const store = new TowerStore(resolveTowerRepoRoot(input.cwd));
   const state = await store.load();
   return {
-    base: state.base,
-    mode: state.mode,
+    ...towerStateView(state),
     caller: callerName(input.agentId, store, state),
-    recoveredAt: state.recoveredAt,
-    missions: state.missions,
-    roster: state.roster,
   };
 }
 
@@ -202,7 +193,7 @@ export async function readTowerGate(input: ReadTowerGateInput): Promise<GateEntr
   }));
 }
 
-export function towerDeathWarnings(state: TowerStatusState): readonly TowerDeathWarning[] {
+export function towerDeathWarnings(state: TowerStateView): readonly TowerDeathWarning[] {
   const deadByName = new Map(
     state.roster.agents.filter((agent) => agent.diedAt !== undefined).map((agent) => [agent.name, agent]),
   );
@@ -256,17 +247,17 @@ export async function readTowerStatusSummary(input: ReadTowerStatusInput): Promi
   }
   return [
     status.active ? 'Tower status — ON' : 'Tower mode: OFF',
-    `Base: ${status.state.base} (mode: ${status.state.mode}) · You are: ${status.caller}`,
-    ...summaryRecoveredAt(status.state),
+    `Base: ${status.base} (mode: ${status.mode}) · You are: ${status.caller}`,
+    ...summaryRecoveredAt(status),
     'Missions:',
-    ...summaryMissions(status.state),
-    ...summaryAwaitingSpawn(status.state),
+    ...summaryMissions(status),
+    ...summaryAwaitingSpawn(status),
     ...summaryDeathWarnings(status.deathWarnings),
     'Roster:',
-    ...summaryRoster(status.state),
+    ...summaryRoster(status),
     'Review gate:',
     ...summaryGate(status.gate),
-    `Inbox: ${String(status.inbox.count)} message(s)`,
+    `Inbox: ${String(status.inbox.unread)} unread / ${String(status.inbox.total)} total message(s)`,
     `Concurrency: ${summaryConcurrency(status.concurrency)}`,
     'Recent activity:',
     ...(status.recentActivity.length > 0
@@ -275,7 +266,7 @@ export async function readTowerStatusSummary(input: ReadTowerStatusInput): Promi
   ].join('\n');
 }
 
-function summaryMissions(state: TowerStatusState): string[] {
+function summaryMissions(state: TowerStateView): string[] {
   if (state.missions.length === 0) return ['  (none)'];
   return state.missions.map(
     (mission) =>
@@ -283,14 +274,14 @@ function summaryMissions(state: TowerStatusState): string[] {
   );
 }
 
-function summaryRecoveredAt(state: TowerStatusState): string[] {
+function summaryRecoveredAt(state: TowerStateView): string[] {
   if (state.recoveredAt === undefined) return [];
   return [
     `⚠️ State recovered at ${state.recoveredAt} after a state loss — all mission, roster, and review history from before that point is gone; report this history loss to the user instead of continuing as if nothing happened.`,
   ];
 }
 
-function summaryRoster(state: TowerStatusState): string[] {
+function summaryRoster(state: TowerStateView): string[] {
   if (state.roster.agents.length === 0) return ['  (none)'];
   return state.roster.agents.map((agent) => {
     const assignment =
@@ -302,7 +293,7 @@ function summaryRoster(state: TowerStatusState): string[] {
   });
 }
 
-function summaryAwaitingSpawn(state: TowerStatusState): string[] {
+function summaryAwaitingSpawn(state: TowerStateView): string[] {
   const awaiting = state.missions.filter(
     (mission) => mission.status === 'planned' && mission.owner === undefined,
   );

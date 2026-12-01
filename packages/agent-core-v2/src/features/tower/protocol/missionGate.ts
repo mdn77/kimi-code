@@ -1,6 +1,6 @@
 import picomatch from 'picomatch';
 
-import type { TowerMission, TowerReviewInfo, TowerState } from './types';
+import type { TowerMission, TowerRebaseWaiver, TowerReviewInfo, TowerState } from './types';
 
 export type TowerWorkerRuntimeStatus = 'idle' | 'busy' | 'unknown';
 
@@ -131,7 +131,7 @@ export function evaluateMissionGate(input: TowerMissionGateInput): TowerMissionG
   if (busyWorkers.length > 0) {
     commonBlocks.push({
       reason: 'worker-busy',
-      message: `merge blocked: worker(s) ${busyWorkers.map((worker) => worker.name).join(', ')} are mid-turn — wait for every mission worker to become idle before merging`,
+      message: `merge blocked: worker(s) ${busyWorkers.map((worker) => worker.name).join(', ')} are mid-turn — a completed mission's worker may simply be finishing its final summary; retry shortly once every mission worker is idle`,
     });
   }
   const unknownWorkers = workers.filter((worker) => worker.status === 'unknown');
@@ -177,7 +177,7 @@ export function evaluateMissionGate(input: TowerMissionGateInput): TowerMissionG
       'stale-base',
       mission.kind === 'artifact'
         ? `${mission.branch} is behind base "${state.base}" — the base moved after this branch spawned, so merging now could land artifacts that were never produced or accepted against the current base; run tower.rebase({ mission: "${mission.id}" }) first (it rebases in the mission worktree and refuses while the worker is mid-turn or the worktree is dirty), then have the worker run tower.complete with the current report and key_artifacts at the rebased tip, present that new request and record fresh artifact acceptance of the entire tip immediately when the user has asked for the merge, otherwise only after explicit user approval — and retry the merge`
-        : `${mission.branch} is behind base "${state.base}" — the base moved after this branch spawned, so merging now could land code that was never built or reviewed against the current base; run tower.rebase({ mission: "${mission.id}" }) first (it rebases in the mission worktree, refuses while the worker is mid-turn or the worktree is dirty, and a conflict-free rebase waives the re-review), then retry the merge`,
+        : `${mission.branch} is behind base "${state.base}" — the base moved after this branch spawned, so merging now could land code that was never built or reviewed against the current base; run tower.rebase({ mission: "${mission.id}" }) first (it rebases in the mission worktree, refuses while the worker is mid-turn or the worktree is dirty, and conflict-free rebases waive the re-review, including chained rebases), then retry the merge`,
     );
   }
   if (selectedReview === undefined) {
@@ -281,6 +281,16 @@ export function evaluateMissionGate(input: TowerMissionGateInput): TowerMissionG
   return result([]);
 }
 
+export function rebaseWaiversOf(mission: TowerMission): readonly TowerRebaseWaiver[] {
+  const chain = mission.rebaseWaivers ?? [];
+  const legacy = mission.lastRebase;
+  if (legacy === undefined) return chain;
+  const last = chain.at(-1);
+  return last !== undefined && last.fromCommit === legacy.fromCommit && last.toCommit === legacy.toCommit
+    ? chain
+    : [...chain, legacy];
+}
+
 function reviewBindingFor(
   mission: TowerMission,
   review: TowerReviewInfo | undefined,
@@ -289,8 +299,15 @@ function reviewBindingFor(
   if (review === undefined || tip === undefined) return undefined;
   if (review.reviewedCommit === tip) return 'exact-tip';
   if (mission.kind === 'artifact') return 'stale-tip';
-  const waiver = mission.lastRebase;
-  return waiver !== undefined && waiver.fromCommit === review.reviewedCommit && waiver.toCommit === tip
-    ? 'clean-rebase-waived'
-    : 'stale-tip';
+  const waivers = rebaseWaiversOf(mission);
+  let cursor = review.reviewedCommit;
+  const visited = new Set([cursor]);
+  for (;;) {
+    const hop = waivers.find((waiver) => waiver.fromCommit === cursor);
+    if (hop === undefined) return 'stale-tip';
+    if (hop.toCommit === tip) return 'clean-rebase-waived';
+    if (visited.has(hop.toCommit)) return 'stale-tip';
+    visited.add(hop.toCommit);
+    cursor = hop.toCommit;
+  }
 }

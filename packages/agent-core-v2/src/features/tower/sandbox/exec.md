@@ -3,7 +3,7 @@ Run a JavaScript orchestration script in the Tower sandbox (main agent, Tower mo
 ## Rules
 
 - No file system, `process`, `require`, `fetch`, `eval`, or timers other than the provided `sleep(ms)`.
-- Budget: at most 64 `tower.*` calls per run, up to 500 stdout lines / 12,000 chars, 60s wall-clock by default (`timeout_ms` up to 120s). The timeout covers synchronous execution and waits on `tower.*` calls; a busy loop that yields without awaiting `tower.*` or `sleep` cannot be preempted, so keep loops bounded or await between iterations.
+- Budget: at most 64 `tower.*` calls per run, up to 500 stdout lines / 12,000 chars, 60s script budget by default (`timeout_ms` up to 120s). Host `tower.*` I/O does not consume that script budget (slow git operations have their own bound); a busy loop that yields without awaiting `tower.*` or `sleep` cannot be preempted, so keep loops bounded or await between iterations.
 - Un-awaited `tower.*` calls are still drained before the script completes, but always `await` them when you need their result or error.
 - Actions run the real tower operations internally: merge gates, review bindings, scope checks, concurrency budget, branch leases, and the active permission mode all still apply. Never use a script to bypass human acceptance or infer approval.
 - Action methods resolve to `{ ok: boolean, output: string, fields, detached?: boolean }` (they do not throw on operational refusals — check `ok`/`output`). Read failures, invalid arguments, and budget/timeout errors throw.
@@ -11,8 +11,10 @@ Run a JavaScript orchestration script in the Tower sandbox (main agent, Tower mo
 
 ## Read API (structured data, no inbox-ack side effects)
 
-- `await tower.status()` → `{ initialized: boolean, stateLost?: boolean, active: boolean, state: { base, mode, missions, roster, recoveredAt? }, caller: string, gate, deathWarnings: ReadonlyArray<{ missionId, agentId, agentName, kind, diedAt, deathStatus?, stoppedByUser: boolean, message: string }>, inbox: { count: number }, concurrency, recentActivity: string[] }`.
-- `await tower.missions()` → `{ base, mode, caller, recoveredAt?, missions, roster }`.
+`tower.status()` and `tower.missions()` expose the SAME top-level state view: `{ base, mode: "branch" | "pr", recoveredAt?, missions, roster }`, where `roster` is `{ agents: Array<{ name, agentId, kind: "worker" | "reviewer", missionId?, reviewTarget?, worktree?, branch?, spawnedAt, diedAt?, deathStatus?, deathReason? }> }` and each mission is `{ id, title, branch, worktree, kind: "build" | "survey" | "artifact", status: "planned" | "active" | "completed" | "blocked" | "paused" | "merged" | "abandoned", owner?, scope: string[], deps: string[], tasks: Array<{ text, done, dropped? }>, blockers: string[], notes: string[], completionTip?, keyArtifacts?, spawnBase? }`.
+
+- `await tower.status()` → that state view plus `{ initialized: boolean, stateLost?: boolean, active: boolean, caller: string, gate, deathWarnings: ReadonlyArray<{ missionId, agentId, agentName, kind, diedAt, deathStatus?, stoppedByUser: boolean, message: string }>, inbox: { unread: number, total: number }, concurrency, recentActivity: string[] }`. `inbox.unread` is the unacknowledged count (same set as `inbox.list()` by default and `ack` `remaining`); `inbox.total` includes already-read history.
+- `await tower.missions()` → that state view plus `{ caller: string }`.
 - `await tower.gate(options?: { mission_id?: string })` → one gate or all open-mission gates (main agent only): `{ missionId, branch, ready: boolean, noop: boolean, blocks: Array<{ reason: string, message: string }>, selectedReview?, reviewBinding? }`.
 - `await tower.inbox.list(options?: { limit?: number, include_read?: boolean })` → `Array<{ messageId, file, from, to, subject, body, sentAt, scope?, action? }>`. Peeks WITHOUT marking read.
 - `await tower.inbox.ack(input: { message_ids: string[] })` → `{ remaining: number }`. Marks handled message IDs read.
@@ -41,7 +43,7 @@ Run a JavaScript orchestration script in the Tower sandbox (main agent, Tower mo
   - `decision`: Markdown body of the `## Decision` section (string).
   - Tower-submitted build review is break-glass only. For artifact acceptance, reviewer must be `tower` and `acceptance_tip` (string) must equal the latest completion tip from the worker's `tower.complete` acceptance-request.
 - `tower.merge(input: { branch: string })` — runs the merge gate and merges into base.
-- `tower.rebase(input: { mission: string })` — rebases a mission branch onto base while its worker is idle; conflict-free rebase preserves build review binding (never artifact acceptance).
+- `tower.rebase(input: { mission: string })` — rebases a mission branch onto base while its worker is idle; conflict-free rebases preserve build review approval across chained rebases (never artifact acceptance).
 - `tower.mission(input: { id: string, status?: "planned" | "active" | "completed" | "blocked" | "paused" | "merged" | "abandoned", note?: string, blocker?: string, clear_blockers?: boolean, task_done?: string, task_drop?: string, task_drop_reason?: string, scope?: string[] })`
   - Pass only `id` to read the mission file.
   - `task_done` / `task_drop`: single task-text substring (`string`, NOT an array). `task_drop` requires `task_drop_reason` (string).

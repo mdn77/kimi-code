@@ -42,7 +42,7 @@ import { TowerTeardownOp } from '#/features/tower/sandbox/ops/teardown';
 import { TowerSendOp } from '#/features/tower/sandbox/ops/send';
 import { TowerReviewOp } from '#/features/tower/sandbox/ops/review';
 import { TowerMissionOp } from '#/features/tower/sandbox/ops/mission';
-import { readTowerStatus, readTowerStatusSummary } from '#/features/tower/sandbox/ops/statusReader';
+import { readTowerMissions, readTowerStatus, readTowerStatusSummary } from '#/features/tower/sandbox/ops/statusReader';
 import { callerName, TOWER_MODE_USER_ENABLED_ONLY } from '#/features/tower/sandbox/ops/support';
 
 import { executeTool } from '../../../tools/fixtures/execute-tool';
@@ -888,10 +888,13 @@ describe('tower status', () => {
     expect(inactiveStatus).toEqual({ ...activeStatus, active: false });
     expect(inactiveStatus).toMatchObject({
       initialized: true,
-      state: { base: 'main', mode: 'branch', missions: [], roster: { agents: [] } },
+      base: 'main',
+      mode: 'branch',
+      missions: [],
+      roster: { agents: [] },
       caller: 'tower',
       gate: [],
-      inbox: { count: 0 },
+      inbox: { unread: 0, total: 0 },
       concurrency: { budget: 2, inflight: 0, blockedUntil: null },
     });
   });
@@ -908,13 +911,61 @@ describe('tower status', () => {
     expect(status).toMatchObject({
       active: true,
       initialized: true,
-      state: { base: 'main', mode: 'branch', missions: [], roster: { agents: [] } },
+      base: 'main',
+      mode: 'branch',
+      missions: [],
+      roster: { agents: [] },
       caller: 'tower',
       gate: [],
-      inbox: { count: 0 },
+      inbox: { unread: 0, total: 0 },
       concurrency: { budget: 2, inflight: 0, blockedUntil: null },
       recentActivity: expect.arrayContaining([expect.stringContaining(' tower init')]),
     });
+  });
+
+  it('shares one top-level state view across status and missions and separates unread from total inbox counts', async () => {
+    await initViaTool();
+    await run(ix.createInstance(TowerPlanOp), {
+      missions: [{ title: 'Build engine', scope: ['src/engine/**'] }],
+    });
+    const store = new TowerStore(repo);
+    await store.registerAgent({
+      name: 'w1',
+      kind: 'worker',
+      agentId: 'agent-w1',
+      missionId: 'M1',
+      worktree: 'wt-1',
+      branch: 'feat/build-engine',
+      spawnedAt: new Date().toISOString(),
+    });
+    await store.send('w1', { to: 'tower', subject: 'progress', body: 'hello' });
+
+    const before = await readStatus();
+    if (!before.initialized) throw new Error('expected initialized status');
+    const missions = await readTowerMissions({ cwd: repo, agentId: currentAgentId });
+    expect({
+      base: before.base,
+      mode: before.mode,
+      missions: before.missions,
+      roster: before.roster,
+    }).toEqual({
+      base: missions.base,
+      mode: missions.mode,
+      missions: missions.missions,
+      roster: missions.roster,
+    });
+    expect('state' in before).toBe(false);
+    expect(before.roster.agents[0]?.name).toBe('w1');
+    const unread = await store.readUnreadInbox('tower', 10);
+    expect(before.inbox).toEqual({ unread: unread.length, total: 1 });
+    expect(before.inbox.unread).toBe(1);
+
+    await store.ackInbox('tower', unread.map((item) => item.messageId));
+    const after = await readStatus();
+    if (!after.initialized) throw new Error('expected initialized status');
+    expect(after.inbox).toEqual({ unread: 0, total: 1 });
+    expect(await store.readUnreadInbox('tower', 10)).toEqual([]);
+    expect(await readStatusSummary()).toContain('Inbox: 0 unread / 1 total message(s)');
   });
 
   it('surfaces the artifact kind in the dashboard, summary, and mission view', async () => {
@@ -924,7 +975,7 @@ describe('tower status', () => {
     });
 
     const status = await readStatus();
-    expect(status.initialized && status.state.missions[0]?.kind).toBe('artifact');
+    expect(status.initialized && status.missions[0]?.kind).toBe('artifact');
 
     const summary = await readStatusSummary();
     expect(summary).toContain(
@@ -964,7 +1015,8 @@ describe('tower status', () => {
       active: false,
       initialized: true,
       caller: 'w1',
-      state: { base: 'main', mode: 'branch' },
+      base: 'main',
+      mode: 'branch',
     });
   });
 
@@ -986,7 +1038,7 @@ describe('tower status', () => {
 
     const status = await readStatus();
     if (!status.initialized) throw new Error('expected initialized status');
-    expect(status.state.roster.agents[0]).toMatchObject({
+    expect(status.roster.agents[0]).toMatchObject({
       name: 'w1',
       agentId: 'agent-w1',
       missionId: 'M1',
@@ -1093,7 +1145,7 @@ describe('tower status', () => {
 
     const status = await readStatus();
     if (!status.initialized) throw new Error('expected initialized status');
-    expect(status.state.roster.agents[0]).toMatchObject({ name: 'w1', deathStatus: 'killed' });
+    expect(status.roster.agents[0]).toMatchObject({ name: 'w1', deathStatus: 'killed' });
     const [warning] = status.deathWarnings;
     expect(warning?.stoppedByUser).toBe(true);
     expect(warning?.message).toContain('M1 owner w1 was stopped by the user (killed)');
@@ -1315,10 +1367,10 @@ describe('tower status', () => {
 
     const status = await readStatus();
     if (!status.initialized) throw new Error('expected initialized status');
-    expect(status.state.missions.map((mission) => mission.id)).toEqual(
+    expect(status.missions.map((mission) => mission.id)).toEqual(
       missions.map((mission) => mission.id),
     );
-    expect(status.state.roster.agents).toHaveLength(22);
+    expect(status.roster.agents).toHaveLength(22);
     expect(status.gate.map((entry) => entry.missionId)).toEqual(
       missions.map((mission) => mission.id),
     );
@@ -1366,7 +1418,7 @@ describe('readTowerStatusSummary', () => {
     expect(body).toContain('Missions:\n  M1 Build engine — active · owner w1 · feat/build-engine');
     expect(body).toContain('Roster:\n  w1 (worker) — mission M1 · agent-w1');
     expect(body).toContain('Review gate:\n  M1 feat/build-engine — BLOCKED: not-completed');
-    expect(body).toContain('Inbox: 0 message(s)');
+    expect(body).toContain('Inbox: 0 unread / 0 total message(s)');
     expect(body).toContain('Concurrency: budget: 2 agent(s) · inflight: 0 · spawns open');
     expect(body).toContain('Recent activity:');
     expect(body).toContain(' tower init');
@@ -2077,7 +2129,7 @@ describe('TowerRebaseOp', () => {
 
     expect(result.isError).toBeFalsy();
     expect(result.output).toContain(`rebased mission ${mission.id}`);
-    expect(result.output).toContain('keeps its exact-tip binding');
+    expect(result.output).toContain('keeps its approval through the clean-rebase waiver, including chained conflict-free rebases');
     expect(result.output).toContain('merge verdict "merge"');
   });
 
@@ -2228,7 +2280,7 @@ describe('tower state loss degradation', () => {
 
     const status = await readStatus();
     if (!status.initialized) throw new Error('expected initialized status');
-    expect(status.state.recoveredAt).toBeTruthy();
+    expect(status.recoveredAt).toBeTruthy();
 
     const summary = await readStatusSummary();
     expect(summary).toContain('⚠️ State recovered at');

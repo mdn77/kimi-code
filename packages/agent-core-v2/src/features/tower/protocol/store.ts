@@ -47,7 +47,7 @@ import {
   worktreeRemove,
   type GitOptions,
 } from './git';
-import { evaluateMissionGate } from './missionGate';
+import { evaluateMissionGate, rebaseWaiversOf } from './missionGate';
 import type { TowerMissionGateResult, TowerMissionGitObservations } from './missionGate';
 import {
   ACTIVITY_LOG,
@@ -1938,6 +1938,19 @@ export class TowerStore {
     return items.slice(0, Math.max(1, limit));
   }
 
+  async inboxCounts(
+    callerName: string,
+  ): Promise<{ readonly unread: number; readonly total: number }> {
+    const state = await this.load();
+    const items = (await this.listInboxItems()).filter((item) =>
+      this.inboxItemVisibleTo(callerName, item),
+    );
+    return {
+      unread: items.filter((item) => this.isInboxItemUnread(state, callerName, item)).length,
+      total: items.length,
+    };
+  }
+
   async ackInbox(callerName: string, messageIds: readonly string[]): Promise<number> {
     return this.withStateLock(async () => {
       const state = await this.load();
@@ -3065,6 +3078,7 @@ export class TowerStore {
           `recovery-required: rebase of mission ${id} returned success but its postconditions failed (${problems.join('; ')}) — no review waiver was recorded; inspect the worktree and branch before retrying`,
         );
       }
+      mission.rebaseWaivers = [...rebaseWaiversOf(mission), { fromCommit, toCommit }];
       mission.lastRebase = { fromCommit, toCommit };
       await this.save(state);
       await this.renderMissionsIndex(state);

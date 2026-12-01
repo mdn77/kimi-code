@@ -2543,6 +2543,68 @@ describe('rebaseMission', () => {
     expect(log).toContain('review_waived=yes');
   });
 
+  it('keeps the clean review waived across chained conflict-free rebases', async () => {
+    const mission = await setupMission({
+      title: 'feature x',
+      scope: 'src/x/**',
+      file: 'src/x/x.ts',
+      content: 'x\n',
+    });
+    await store.registerAgent(
+      rosterEntry({ name: 'rev', kind: 'reviewer', reviewTarget: mission.branch }),
+    );
+    await cleanReview('rev', mission.branch);
+    const reviewedCommit = await git(repo, 'rev-parse', mission.branch);
+
+    await commitFile(repo, 'docs/first.md', 'one\n', 'base moves once');
+    const first = await store.rebaseMission('tower', mission.id);
+    expect(first.status).toBe('rebased');
+
+    await commitFile(repo, 'docs/second.md', 'two\n', 'base moves twice');
+    await expect(store.merge(mission.branch)).rejects.toThrow(/behind base "main"/);
+    const second = await store.rebaseMission('tower', mission.id);
+    expect(second.status).toBe('rebased');
+    expect(second.fromCommit).toBe(first.toCommit);
+
+    const state = await store.load();
+    const current = state.missions.find((m) => m.id === mission.id)!;
+    expect(current.rebaseWaivers).toEqual([
+      { fromCommit: reviewedCommit, toCommit: first.toCommit },
+      { fromCommit: first.toCommit, toCommit: second.toCommit },
+    ]);
+    const gate = await store.missionGate(state, current);
+    expect(gate.ready).toBe(true);
+    expect(gate.reviewBinding).toBe('clean-rebase-waived');
+
+    await store.merge(mission.branch);
+    expect((await store.load()).missions.find((m) => m.id === mission.id)?.status).toBe('merged');
+    expect((await store.recentLog(10)).join('\n')).toContain('review_waived=yes');
+  });
+
+  it('honors a legacy single-hop lastRebase waiver from an older state file', async () => {
+    const mission = await setupMission({
+      title: 'feature x',
+      scope: 'src/x/**',
+      file: 'src/x/x.ts',
+      content: 'x\n',
+    });
+    await store.registerAgent(
+      rosterEntry({ name: 'rev', kind: 'reviewer', reviewTarget: mission.branch }),
+    );
+    await cleanReview('rev', mission.branch);
+    const reviewedCommit = await git(repo, 'rev-parse', mission.branch);
+    await commitFile(repo, 'docs/readme.md', 'docs\n', 'base moves on');
+    const rebased = await store.rebaseMission('tower', mission.id);
+
+    const state = await store.load();
+    const current = state.missions.find((m) => m.id === mission.id)!;
+    delete current.rebaseWaivers;
+    current.lastRebase = { fromCommit: reviewedCommit, toCommit: rebased.toCommit! };
+    const gate = await store.missionGate(state, current);
+    expect(gate.ready).toBe(true);
+    expect(gate.reviewBinding).toBe('clean-rebase-waived');
+  });
+
   it('a worker commit after the tower rebase voids the review waiver', async () => {
     const mission = await setupMission({
       title: 'feature x',
@@ -2686,6 +2748,7 @@ describe('rebaseMission', () => {
     expect(after.status).toBe('completed');
     expect(after.blockers).toEqual([]);
     expect(after.lastRebase).toBeUndefined();
+    expect(after.rebaseWaivers).toBeUndefined();
   });
 
   it('reports recovery-required without claiming recovery when rebase abort fails', async () => {
