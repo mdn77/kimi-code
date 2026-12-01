@@ -33,9 +33,7 @@ import type {
   ResolvedToolExecutionHookContext,
 } from '#/agent/toolExecutor/toolHooks';
 import { STATE_FILE, TowerStore, type TowerState } from '#/features/tower/protocol/index';
-import { TowerSendOp } from '#/features/tower/sandbox/ops/send';
-import { TowerReviewOp } from '#/features/tower/sandbox/ops/review';
-import { TowerCompleteOp } from '#/features/tower/sandbox/ops/complete';
+import { TowerCompleteOp, TowerReviewOp, TowerSendOp } from '#/features/tower/sandbox/ops/messaging';
 import {
   IAgentTowerService,
   TOWER_FLAG_ID,

@@ -163,8 +163,16 @@ describe('TowerExecTool', () => {
     }, { enter: false, initialize: false });
   });
 
-  it('rejects non-string inbox acknowledgement ids before writing to tower state', async (context) => {
+  it('validates read API arguments, documents typed contracts, and distills status, missions, gate, and inbox without hidden side effects', async (context) => {
     await withTowerAgent(context, async (agent, repo) => {
+      const description = agent.get(ITowerExecTool).description;
+      expect(description).toContain('findings: string');
+      expect(description).toContain('checks?: string[]');
+      expect(description).toContain('NOT an array');
+      expect(description).toContain('severity?: "low" | "medium" | "high" | "critical"');
+      expect(description).toContain('`suggested_fix` is required');
+      expect(description).not.toContain('## Examples');
+
       const store = new TowerStore(repo);
       const before = JSON.stringify(await store.load());
       const result = await executeTool(agent.get(ITowerExecTool), {
@@ -176,23 +184,6 @@ describe('TowerExecTool', () => {
             } catch (e) {
               console.log(e.message);
             }
-          `,
-        },
-        ...execContext('exec_bad_ack'),
-      });
-      expect(result.isError, outputText(result)).not.toBe(true);
-      expect(outputText(result)).toContain('invalid arguments for tower.inbox.ack');
-      expect(JSON.stringify(await store.load())).toBe(before);
-    });
-  });
-
-  it('throws on malformed read options instead of silently returning empty data', async (context) => {
-    await withTowerAgent(context, async (agent, repo) => {
-      const store = new TowerStore(repo);
-      await store.send('w1', { to: 'tower', subject: 'review-request', body: 'pending' });
-      const result = await executeTool(agent.get(ITowerExecTool), {
-        args: {
-          code: `
             try {
               await tower.inbox.list({ limit: 'many' });
               console.log('accepted');
@@ -205,14 +196,62 @@ describe('TowerExecTool', () => {
             } catch (e) {
               console.log(e.message);
             }
+            const init = await tower.init();
+            if (!init.ok) throw new Error(init.output);
+            const s = await tower.status();
+            const m = await tower.missions();
+            const g = await tower.gate();
+            console.log('SUMMARY:' + JSON.stringify({
+              initialized: s.initialized,
+              base: m.base,
+              missions: m.missions.length,
+              openGates: g.length,
+            }));
           `,
         },
-        ...execContext('exec_bad_read'),
+        ...execContext('exec_read_api'),
       });
       expect(result.isError, outputText(result)).not.toBe(true);
+      expect(outputText(result)).toContain('invalid arguments for tower.inbox.ack');
       expect(outputText(result)).toContain('invalid arguments for tower.inbox.list');
       expect(outputText(result)).toContain('invalid arguments for tower.gate');
       expect(outputText(result)).not.toContain('accepted');
+      expect(JSON.stringify(await store.load())).toBe(before);
+      const summaryLine = outputText(result)
+        .split('\n')
+        .find((line) => line.startsWith('SUMMARY:'));
+      expect(summaryLine).toBe(
+        'SUMMARY:' + JSON.stringify({ initialized: true, base: 'main', missions: 0, openGates: 0 }),
+      );
+      expect(summaryLine!.length).toBeLessThan(200);
+
+      await store.send('w1', { to: 'tower', subject: 'review-request: M1', body: 'please review M1' });
+      await store.send('w2', { to: 'tower', subject: 'heartbeat', body: 'still running' });
+      const inboxResult = await executeTool(agent.get(ITowerExecTool), {
+        args: {
+          code: `
+            const first = await tower.inbox.list({ limit: 10 });
+            const second = await tower.inbox.list({ limit: 10 });
+            const review = first.find(m => m.subject.startsWith('review-request'));
+            await tower.inbox.ack({ message_ids: [review.messageId] });
+            const remaining = await tower.inbox.list({ limit: 10 });
+            console.log(JSON.stringify({
+              first: first.length,
+              second: second.length,
+              acked: review.subject,
+              remaining: remaining.map(m => m.subject),
+            }));
+          `,
+        },
+        ...execContext(),
+      });
+      expect(inboxResult.isError, outputText(inboxResult)).not.toBe(true);
+      expect(JSON.parse(outputText(inboxResult))).toEqual({
+        first: 2,
+        second: 2,
+        acked: 'review-request: M1',
+        remaining: ['heartbeat'],
+      });
     });
   });
 
@@ -260,69 +299,7 @@ describe('TowerExecTool', () => {
     });
   });
 
-  it('distills status, missions, and gate into a compact summary', async (context) => {
-    await withTowerAgent(context, async (agent) => {
-      const result = await executeTool(agent.get(ITowerExecTool), {
-        args: {
-          code: `
-            const init = await tower.init();
-            if (!init.ok) throw new Error(init.output);
-            const s = await tower.status();
-            const m = await tower.missions();
-            const g = await tower.gate();
-            console.log(JSON.stringify({
-              initialized: s.initialized,
-              base: m.base,
-              missions: m.missions.length,
-              openGates: g.length,
-            }));
-          `,
-        },
-        ...execContext(),
-      });
-      expect(result.isError, outputText(result)).not.toBe(true);
-      expect(result.output).toBe(
-        JSON.stringify({ initialized: true, base: 'main', missions: 0, openGates: 0 }),
-      );
-      expect(outputText(result).length).toBeLessThan(200);
-    });
-  });
-
-  it('peeks inbox without consuming it and acks only handled message ids', async (context) => {
-    await withTowerAgent(context, async (agent, repo) => {
-      const store = new TowerStore(repo);
-      await store.send('w1', { to: 'tower', subject: 'review-request: M1', body: 'please review M1' });
-      await store.send('w2', { to: 'tower', subject: 'heartbeat', body: 'still running' });
-
-      const result = await executeTool(agent.get(ITowerExecTool), {
-        args: {
-          code: `
-            const first = await tower.inbox.list({ limit: 10 });
-            const second = await tower.inbox.list({ limit: 10 });
-            const review = first.find(m => m.subject.startsWith('review-request'));
-            await tower.inbox.ack({ message_ids: [review.messageId] });
-            const remaining = await tower.inbox.list({ limit: 10 });
-            console.log(JSON.stringify({
-              first: first.length,
-              second: second.length,
-              acked: review.subject,
-              remaining: remaining.map(m => m.subject),
-            }));
-          `,
-        },
-        ...execContext(),
-      });
-      expect(result.isError, outputText(result)).not.toBe(true);
-      expect(JSON.parse(outputText(result))).toEqual({
-        first: 2,
-        second: 2,
-        acked: 'review-request: M1',
-        remaining: ['heartbeat'],
-      });
-    });
-  });
-
-  it('delegates mutations to internal ops with observable calls and keeps payloads out of the model context', async (context) => {
+  it('delegates mutations to internal ops with observable calls, propagated batch step, and payload isolation', async (context) => {
     await withTowerAgent(context, async (agent, repo) => {
       const started: string[] = [];
       const finished: string[] = [];
@@ -360,6 +337,24 @@ describe('TowerExecTool', () => {
           .map((entry) => JSON.stringify(entry.args))
           .join('\n');
         expect(contextText).not.toContain('BULK_PAYLOAD_');
+
+        const spy = vi.spyOn(agent.get(IAgentToolExecutorService).executor, 'execute');
+        const ctxWithStep = Object.assign(execContext('exec_step'), { step: 7 });
+        const batched = await executeTool(agent.get(ITowerExecTool), {
+          args: {
+            code: `
+              const input = { type: 'idea', title: 't', summary: 's', details: 'd', suggested_fix: 'f' };
+              const results = await Promise.all([tower.finding(input), tower.finding({ ...input, title: 't2' })]);
+              console.log(JSON.stringify(results.map(r => r.ok)));
+            `,
+          },
+          ...ctxWithStep,
+        });
+        expect(batched.isError, outputText(batched)).not.toBe(true);
+        expect(JSON.parse(outputText(batched))).toEqual([true, true]);
+        const innerContexts = spy.mock.calls.map(([, callContext]) => callContext);
+        expect(innerContexts).toHaveLength(2);
+        expect(innerContexts.every((callContext) => callContext.step === 7)).toBe(true);
       } finally {
         sub1.dispose();
         sub2.dispose();
@@ -396,25 +391,6 @@ describe('TowerExecTool', () => {
       const store = new TowerStore(repo);
       expect(await store.readUnreadInbox('all', 10)).toEqual([]);
     }, { permission: 'manual', approval });
-  });
-
-  it('honors explicit session deny rules for internal ops', async (context) => {
-    await withTowerAgent(context, async (agent, repo) => {
-      await agent.get(IAgentToolPolicyService).setSessionDisabledTools(['TowerFinding']);
-      const result = await executeTool(agent.get(ITowerExecTool), {
-        args: {
-          code: `
-            const r = await tower.finding({ type: 'bug', title: 't', summary: 's', details: 'd', suggested_fix: 'f' });
-            console.log(JSON.stringify({ ok: r.ok, output: r.output }));
-          `,
-        },
-        ...execContext(),
-      });
-      expect(result.isError, outputText(result)).not.toBe(true);
-      expect(result.output).toContain('"ok":false');
-      expect(result.output).toContain('disabled by the active tool policy');
-      expect(await readdir(join(repo, '.tower/comms/findings'))).toEqual([]);
-    });
   });
 
   it('lets a tower worker complete its mission through TowerExec while hiding main-only ops', async (context) => {
@@ -500,28 +476,6 @@ describe('TowerExecTool', () => {
       expect(JSON.parse(outputText(result))).toEqual({ active: true, note: true, done: true });
       const state = await store.load();
       expect(state.missions.find((m) => m.id === mission!.id)?.status).toBe('completed');
-    });
-  });
-
-  it('propagates the outer step to delegated ops so the batch scheduler serializes them', async (context) => {
-    await withTowerAgent(context, async (agent) => {
-      const spy = vi.spyOn(agent.get(IAgentToolExecutorService).executor, 'execute');
-      const ctxWithStep = Object.assign(execContext('exec_step'), { step: 7 });
-      const result = await executeTool(agent.get(ITowerExecTool), {
-        args: {
-          code: `
-            const input = { type: 'idea', title: 't', summary: 's', details: 'd', suggested_fix: 'f' };
-            const results = await Promise.all([tower.finding(input), tower.finding({ ...input, title: 't2' })]);
-            console.log(JSON.stringify(results.map(r => r.ok)));
-          `,
-        },
-        ...ctxWithStep,
-      });
-      expect(result.isError, outputText(result)).not.toBe(true);
-      expect(JSON.parse(outputText(result))).toEqual([true, true]);
-      const innerContexts = spy.mock.calls.map(([, callContext]) => callContext);
-      expect(innerContexts).toHaveLength(2);
-      expect(innerContexts.every((callContext) => callContext.step === 7)).toBe(true);
     });
   });
 
@@ -668,33 +622,39 @@ describe('TowerExecTool', () => {
     });
   });
 
-  it('documents typed review and finding contracts without concrete payload examples', async (context) => {
+  it('enforces TowerExec execution gates and the script operation budget', async (context) => {
     await withTowerAgent(context, async (agent) => {
-      const description = agent.get(ITowerExecTool).description;
-      expect(description).toContain('findings: string');
-      expect(description).toContain('checks?: string[]');
-      expect(description).toContain('NOT an array');
-      expect(description).toContain('severity?: "low" | "medium" | "high" | "critical"');
-      expect(description).toContain('`suggested_fix` is required');
-      expect(description).not.toContain('## Examples');
-    });
-  });
-
-  it('stops runaway scripts at the operation budget', async (context) => {
-    await withTowerAgent(context, async (agent) => {
-      const result = await executeTool(agent.get(ITowerExecTool), {
+      const runaway = await executeTool(agent.get(ITowerExecTool), {
         args: {
           code: 'for (let i = 0; i < 100; i++) await tower.missions();',
         },
         ...execContext(),
       });
-      expect(result.isError).toBe(true);
-      expect(outputText(result)).toContain('operation budget');
+      expect(runaway.isError).toBe(true);
+      expect(outputText(runaway)).toContain('operation budget');
+
+      const scope = agent.get(IAgentScopeContext);
+      const scopeSpy = vi.spyOn(scope, 'agentId', 'get').mockReturnValue('agent-worker');
+      const nonMain = await executeTool(agent.get(ITowerExecTool), {
+        args: { code: "console.log('x');" },
+        ...execContext(),
+      });
+      scopeSpy.mockRestore();
+      expect(nonMain.isError).toBe(true);
+      expect(outputText(nonMain)).toContain('only available to the tower main agent and tower workers');
+
+      await agent.get(IAgentTowerService).exit();
+      const inactive = await executeTool(agent.get(ITowerExecTool), {
+        args: { code: "console.log('x');" },
+        ...execContext(),
+      });
+      expect(inactive.isError).toBe(true);
+      expect(outputText(inactive)).toContain('tower mode is not active');
     });
   });
 
-  it('blocks direct model calls to removed tower tools while allowing TowerExec internal dispatch', async (context) => {
-    await withTowerAgent(context, async (agent) => {
+  it('blocks direct model calls to removed tower tools, honors session deny rules, and still allows TowerExec internal dispatch', async (context) => {
+    await withTowerAgent(context, async (agent, repo) => {
       const execTool = agent.get(ITowerExecTool);
       const executor = agent.get(IAgentToolExecutorService);
 
@@ -728,31 +688,24 @@ describe('TowerExecTool', () => {
       });
       expect(viaSandbox.isError, outputText(viaSandbox)).not.toBe(true);
       expect(outputText(viaSandbox)).toBe('{"ok":true}');
-    });
-  });
 
-  it('rejects TowerExec when tower mode is not active', async (context) => {
-    await withTowerAgent(context, async (agent) => {
-      await agent.get(IAgentTowerService).exit();
-      const result = await executeTool(agent.get(ITowerExecTool), {
-        args: { code: "console.log('x');" },
+      await agent.get(IAgentToolPolicyService).setSessionDisabledTools(['TowerFinding']);
+      const findingsDir = join(repo, '.tower/comms/findings');
+      const findingsBefore = await readdir(findingsDir);
+      expect(findingsBefore.length).toBeGreaterThan(0);
+      const denied = await executeTool(execTool, {
+        args: {
+          code: `
+            const r = await tower.finding({ type: 'bug', title: 't', summary: 's', details: 'd', suggested_fix: 'f' });
+            console.log(JSON.stringify({ ok: r.ok, output: r.output }));
+          `,
+        },
         ...execContext(),
       });
-      expect(result.isError).toBe(true);
-      expect(outputText(result)).toContain('tower mode is not active');
-    });
-  });
-
-  it('rejects TowerExec from non-main agents outside the tower-worker profile', async (context) => {
-    await withTowerAgent(context, async (agent) => {
-      const scope = agent.get(IAgentScopeContext);
-      vi.spyOn(scope, 'agentId', 'get').mockReturnValue('agent-worker');
-      const result = await executeTool(agent.get(ITowerExecTool), {
-        args: { code: "console.log('x');" },
-        ...execContext(),
-      });
-      expect(result.isError).toBe(true);
-      expect(outputText(result)).toContain('only available to the tower main agent and tower workers');
+      expect(denied.isError, outputText(denied)).not.toBe(true);
+      expect(denied.output).toContain('"ok":false');
+      expect(denied.output).toContain('disabled by the active tool policy');
+      expect(await readdir(findingsDir)).toEqual(findingsBefore);
     });
   });
 });

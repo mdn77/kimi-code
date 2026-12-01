@@ -1,16 +1,25 @@
 import { IAgentScopeContext } from '#/agent/scopeContext/scopeContext';
+import { IAgentToolExecutorService } from '#/agent/toolExecutor/toolExecutor';
 import { ISessionManager } from '#/app/sessionManager/sessionManager';
-import { IAgentTowerService } from '#/features/tower/tower';
 import type { TowerReanchorMissionDigest } from '#/features/tower/protocol/index';
+import { IAgentTowerService } from '#/features/tower/tower';
 import { MAIN_AGENT_ID } from '#/session/agentLifecycle/agentLifecycle';
 import { ISessionContext } from '#/session/sessionContext/sessionContext';
 import { toInputJsonSchema } from '#/tool/input-schema';
 import type { ExecutableTool, ToolExecution } from '#/tool/toolContract';
 
-import { TowerInitInputSchema, type TowerInitInput } from '../schemas';
+import {
+  TowerInitInputSchema,
+  TowerPlanInputSchema,
+  TowerTeardownInputSchema,
+  type TowerInitInput,
+  type TowerPlanInput,
+  type TowerTeardownInput,
+} from '../schemas';
 import {
   assertNoConflictingLiveTowerOwner,
   newTowerStore,
+  runningTowerAgentIds,
   runTowerTool,
   TOWER_MAIN_AGENT_ONLY,
   TOWER_MODE_USER_ENABLED_ONLY,
@@ -105,5 +114,110 @@ function reanchorMissionLine(mission: TowerReanchorMissionDigest): string {
       return `${prefix} — the new base is not an ancestor of this branch tip; run tower.rebase({ mission: "${mission.id}" }) before merging`;
     case 'no-branch':
       return `${prefix} — no branch exists yet; spawn first, then evaluate its relation before merging`;
+  }
+}
+
+export class TowerPlanOp implements ExecutableTool<TowerPlanInput> {
+  readonly name = 'TowerPlan' as const;
+  readonly description = 'Plan tower missions';
+  readonly parameters: Record<string, unknown> = toInputJsonSchema(TowerPlanInputSchema);
+
+  constructor(
+    @ISessionContext private readonly sessionContext: ISessionContext,
+    @IAgentTowerService private readonly tower: IAgentTowerService,
+    @IAgentScopeContext private readonly scopeContext: IAgentScopeContext,
+  ) {}
+
+  resolveExecution(args: TowerPlanInput): ToolExecution {
+    if (this.scopeContext.agentId !== MAIN_AGENT_ID) {
+      return {
+        isError: true,
+        output: TOWER_MAIN_AGENT_ONLY,
+      };
+    }
+    return {
+      description: `Planning ${String(args.missions.length)} tower mission(s)`,
+      approvalRule: this.name,
+      execute: () =>
+        runTowerTool(async () => {
+          if (!this.tower.isActive) {
+            return {
+              output: TOWER_MODE_USER_ENABLED_ONLY,
+              isError: true,
+            };
+          }
+          const store = newTowerStore(this.sessionContext);
+          const missions = await store.plan(args.missions);
+          const rows = missions.map(
+            (m) =>
+              `| ${m.id} | ${m.title} | ${m.kind} | ${m.branch} | ${m.worktree} | ${m.scope.join(', ')} |`,
+          );
+          return {
+            output: [
+              `planned ${String(missions.length)} mission(s):`,
+              '',
+              '| ID | Mission | Kind | Branch | Worktree | Scope |',
+              '| -- | ------- | ---- | ------ | -------- | ----- |',
+              ...rows,
+              '',
+              'Next: tower.spawn one worker per mission (workers get their worktree path and mission briefing automatically). Build missions also need independent reviewers. Artifact missions instead present their key artifacts for tower-recorded acceptance of the entire committed tip before tower.merge. Survey missions need no reviewer — they close with a zero-diff tower.merge.',
+            ].join('\n'),
+          };
+        }),
+    };
+  }
+}
+
+export class TowerTeardownOp implements ExecutableTool<TowerTeardownInput> {
+  readonly name = 'TowerTeardown' as const;
+  readonly description = 'Tear down the tower workspace';
+  readonly parameters: Record<string, unknown> = toInputJsonSchema(TowerTeardownInputSchema);
+
+  constructor(
+    @ISessionContext private readonly sessionContext: ISessionContext,
+    @ISessionManager private readonly sessions: ISessionManager,
+    @IAgentScopeContext private readonly scopeContext: IAgentScopeContext,
+    @IAgentToolExecutorService private readonly tasks: IAgentToolExecutorService,
+  ) {}
+
+  resolveExecution(args: TowerTeardownInput): ToolExecution {
+    if (this.scopeContext.agentId !== MAIN_AGENT_ID) {
+      return {
+        isError: true,
+        output: TOWER_MAIN_AGENT_ONLY,
+      };
+    }
+    return {
+      description: `Tearing down tower workspace${args.dry_run === true ? ' (dry run)' : args.force === true ? ' (force)' : ''}`,
+      approvalRule: this.name,
+      execute: () =>
+        runTowerTool(async () => {
+          const store = newTowerStore(this.sessionContext);
+          await assertNoConflictingLiveTowerOwner(
+            store,
+            this.sessionContext,
+            this.sessions,
+            (owner) =>
+              `tower workspace is owned by a live session (${owner}) — tearing it down would dismantle that session's fleet. Use tower.teardown from that session, or close it first.`,
+          );
+          const liveAgentIds = runningTowerAgentIds(this.tasks);
+          const report = await store.teardown({
+            force: args.force,
+            exclude: args.exclude,
+            dryRun: args.dry_run,
+            liveAgentIds,
+          });
+          return {
+            output: [
+              args.dry_run === true
+                ? 'tower teardown (dry run — nothing was changed):'
+                : 'tower teardown:',
+              ...report.map((line) => `- ${line}`),
+              '',
+              'Tower mode stays active — the next objective starts with tower.init(), and the human can turn the mode off with /tower off. .tower/comms/ (state, inbox, findings, reviews, activity log) is kept as the audit trail — remove it by hand only if you are sure.',
+            ].join('\n'),
+          };
+        }),
+    };
   }
 }

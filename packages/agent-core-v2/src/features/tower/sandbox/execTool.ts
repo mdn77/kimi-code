@@ -41,17 +41,11 @@ import {
   TowerSpawnInputSchema,
   TowerTeardownInputSchema,
 } from './schemas';
-import { TowerCompleteOp } from './ops/complete';
-import { TowerFindingOp } from './ops/finding';
-import { TowerInitOp } from './ops/init';
-import { TowerMergeOp } from './ops/merge';
-import { TowerMissionOp } from './ops/mission';
-import { TowerPlanOp } from './ops/plan';
-import { TowerRebaseOp } from './ops/rebase';
-import { TowerReviewOp } from './ops/review';
-import { TowerSendOp } from './ops/send';
+import { TowerMergeOp, TowerRebaseOp } from './ops/integration';
+import { TowerCompleteOp, TowerReviewOp, TowerSendOp } from './ops/messaging';
 import { TowerSpawnOp } from './ops/spawn';
-import { TowerTeardownOp } from './ops/teardown';
+import { TowerFindingOp, TowerMissionOp } from './ops/tracking';
+import { TowerInitOp, TowerPlanOp, TowerTeardownOp } from './ops/workspace';
 import { readTowerGate, readTowerMissions, readTowerStatus } from './ops/statusReader';
 import {
   callerName,
