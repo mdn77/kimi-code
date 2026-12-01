@@ -234,13 +234,13 @@ export function evaluateMissionGate(input: TowerMissionGateInput): TowerMissionG
     if (mission.completionTip === undefined) {
       return block(
         'completion-tip-mismatch',
-        `${mission.branch} has artifact acceptance but no recorded completion tip — the acceptance cannot be tied to a recorded delivery; ask the worker to run TowerComplete at the current tip with key_artifacts, present those key artifacts and the whole-tip approval scope, then record fresh acceptance immediately when the user has asked for the merge, otherwise only after explicit user approval`,
+        `${mission.branch} has artifact acceptance but no recorded completion tip — the acceptance cannot be tied to a recorded delivery; ask the worker to run tower.complete (inside TowerExec) at the current tip with key_artifacts, present those key artifacts and the whole-tip approval scope, then record fresh acceptance immediately when the user has asked for the merge, otherwise only after explicit user approval`,
       );
     }
     if (selectedReview.reviewedCommit !== mission.completionTip) {
       return block(
         'completion-tip-mismatch',
-        `${mission.branch} was accepted at ${selectedReview.reviewedCommit.slice(0, 7)} but its acceptance-request covered ${mission.completionTip.slice(0, 7)} — the recorded acceptance covered a different tip; ask the worker to run TowerComplete at the current tip with key_artifacts, present those key artifacts and the whole-tip approval scope, then record fresh acceptance immediately when the user has asked for the merge, otherwise only after explicit user approval`,
+        `${mission.branch} was accepted at ${selectedReview.reviewedCommit.slice(0, 7)} but its acceptance-request covered ${mission.completionTip.slice(0, 7)} — the recorded acceptance covered a different tip; ask the worker to run tower.complete (inside TowerExec) at the current tip with key_artifacts, present those key artifacts and the whole-tip approval scope, then record fresh acceptance immediately when the user has asked for the merge, otherwise only after explicit user approval`,
       );
     }
   }

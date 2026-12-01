@@ -1606,6 +1606,9 @@ describe('merge gate', () => {
     await expect(store.merge(mission.branch, { activeAgentIds: new Set() })).rejects.toThrow(
       new RegExp(`acceptance-request covered ${completionTip!.slice(0, 7)}`),
     );
+    await expect(store.merge(mission.branch, { activeAgentIds: new Set() })).rejects.toThrow(
+      /ask the worker to run tower\.complete \(inside TowerExec\) at the current tip/,
+    );
     expect((await store.load()).missions.find((m) => m.id === mission.id)?.status).toBe(
       'completed',
     );
@@ -1626,7 +1629,7 @@ describe('merge gate', () => {
       /fresh artifact acceptance/,
     );
     await expect(cleanReview('tower', mission.branch)).rejects.toThrow(
-      /advanced after the artifact acceptance-request/,
+      /advanced after the artifact acceptance-request.*tower\.complete \(inside TowerExec\) at the current tip/,
     );
     expect(await store.reviewsFor(mission.branch)).toHaveLength(1);
 
