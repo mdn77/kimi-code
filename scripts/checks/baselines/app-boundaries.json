@@ -15,7 +15,7 @@
     "packages/app-client/src/stores/sessionViews.ts": 6,
     "packages/app-client/src/stores/sessions.ts": 1,
     "packages/app-client/src/stores/warnings.ts": 2,
-    "packages/app-client/src/stores/workspaces.ts": 6
+    "packages/app-client/src/stores/workspaces.ts": 4
   },
   "view-direct-api": {
     "apps/desktop/src/renderer/App.vue": 4,

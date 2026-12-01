@@ -46,7 +46,6 @@ import {
   workspaceRootKey,
   type PanelRoots,
   type PinnedInsertTarget,
-  type SessionUrlMode,
   type WorkspaceSortMode,
 } from '@moonshot-ai/app-core/lib';
 import { t } from '../client/deps';
@@ -55,9 +54,7 @@ import { WORKTREE_RESULT_TOAST_MS, askExistingWorktreeProject } from '../composa
 import { track } from '../contracts';
 import { sessionsStore } from './sessions';
 import { pinnedOrderStore } from './pinnedOrder';
-import { filesStore } from './files';
 import { hostsStore } from './hosts';
-import { promptStore } from './prompt';
 import { warningsStore } from './warnings';
 import { clientPinia } from './pinia';
 
@@ -116,10 +113,9 @@ export type WorkspaceLifecycleEvent =
 
 export interface WorkspacesHooks {
   selectSession: (sessionId: string, opts?: { skipTrack?: boolean }) => Promise<void>;
-  writeSessionUrl: (sessionId: string | undefined, mode: SessionUrlMode) => void;
-  setMainView: (view: 'chat' | 'sessionAdmin') => void;
-  setSessionLoading: (loading: boolean) => void;
-  setActiveSessionId: (id: string | undefined) => void;
+  openDraft: (entry?: 'newChat' | 'workspace') => void;
+  leaveToDraft: () => void;
+  closeSessionAdmin: () => void;
   refreshWorkspaceSkills: (workspace: AppWorkspace, previousWorkspace?: AppWorkspace) => void;
 }
 
@@ -139,14 +135,6 @@ let workspacesHooks: WorkspacesHooks | null = null;
 
 export function setWorkspacesHooks(next: WorkspacesHooks | null): void {
   workspacesHooks = next;
-}
-
-function clearActiveSessionId(): void {
-  if (workspacesHooks?.setActiveSessionId) {
-    workspacesHooks.setActiveSessionId(undefined);
-  } else {
-    sessionsStore().setActiveSessionId(undefined);
-  }
 }
 
 export interface SessionGroupsMapping {
@@ -412,10 +400,7 @@ export const useWorkspacesStore = defineStore('kimi.workspaces', () => {
   ): void {
     if (selection.workspaceAffected) migrateActiveWorkspaceAfterRemoval(excludedWorkspaceIds);
     if ((selection.sessionAffected || selection.workspaceAffected) && sessionsStore().activeSessionId !== undefined) {
-      clearActiveSessionId();
-      workspacesHooks?.setSessionLoading(false);
-      filesStore().clearFileDiff();
-      workspacesHooks?.writeSessionUrl(undefined, 'replace');
+      workspacesHooks?.leaveToDraft();
     }
   }
 
@@ -711,20 +696,11 @@ export const useWorkspacesStore = defineStore('kimi.workspaces', () => {
   }
 
   function openWorkspace(id: string): void {
-    workspacesHooks?.setMainView('chat');
     selectWorkspace(id);
-    const sessionsInWs = sessionsStore().sessions.filter(
-      (s) => workspaceIdForSession(s) === id,
-    );
-    if (sessionsInWs.length > 0) {
-      const mostRecent = sessionsInWs[0];
-      if (mostRecent && mostRecent.id !== sessionsStore().activeSessionId) {
-        void workspacesHooks?.selectSession(mostRecent.id, { skipTrack: true });
-      }
-    } else {
-      clearActiveSessionId();
-      workspacesHooks?.writeSessionUrl(undefined, 'push');
-    }
+    const mostRecent = sessionsStore().sessions.find((s) => workspaceIdForSession(s) === id);
+    if (mostRecent === undefined) workspacesHooks?.openDraft();
+    else if (mostRecent.id !== sessionsStore().activeSessionId) void workspacesHooks?.selectSession(mostRecent.id, { skipTrack: true });
+    else workspacesHooks?.closeSessionAdmin();
   }
 
   function applyWorkspaceEvent(event: WorkspaceLifecycleEvent): void {
@@ -741,18 +717,8 @@ export const useWorkspacesStore = defineStore('kimi.workspaces', () => {
       storedActiveWorkspaceId.value === event.workspaceId || storedActiveWorkspaceId.value === root;
     if (removingActiveWorkspace) {
       migrateActiveWorkspaceAfterRemoval();
-      clearActiveSessionId();
-      workspacesHooks?.setSessionLoading(false);
-      filesStore().clearFileDiff();
-      workspacesHooks?.writeSessionUrl(undefined, 'replace');
+      workspacesHooks?.leaveToDraft();
     }
-  }
-
-  function clearActiveSession(): void {
-    clearActiveSessionId();
-    workspacesHooks?.setSessionLoading(false);
-    workspacesHooks?.setMainView('chat');
-    workspacesHooks?.writeSessionUrl(undefined, 'push');
   }
 
   function openWorkspaceDraft(
@@ -760,10 +726,8 @@ export const useWorkspacesStore = defineStore('kimi.workspaces', () => {
     opts?: { entry?: 'newChat' | 'workspace' },
   ): boolean {
     if (hostsStore().blocked(mergedWorkspaces.value.find((workspace) => workspace.id === workspaceId)?.hostId)) return false;
-    if (opts?.entry !== undefined) promptStore().setDraftEntry(opts.entry);
     selectWorkspace(workspaceId);
-    clearActiveSession();
-    filesStore().clearFileDiff();
+    workspacesHooks?.openDraft(opts?.entry);
     return true;
   }
 
@@ -773,7 +737,7 @@ export const useWorkspacesStore = defineStore('kimi.workspaces', () => {
     const fallback = workspacesView.value.find((workspace) => !hostsStore().blocked(workspace.hostId));
     if (fallback) return openWorkspaceDraft(fallback.id, { entry: 'newChat' });
     if (wsId) return false;
-    clearActiveSession();
+    workspacesHooks?.openDraft();
     return true;
   }
 
@@ -1078,12 +1042,7 @@ export const useWorkspacesStore = defineStore('kimi.workspaces', () => {
     }
     if (removingActiveWorkspace || activeSessionInRemovedWorkspace) {
       migrateActiveWorkspaceAfterRemoval();
-    }
-    if (removingActiveWorkspace || activeSessionInRemovedWorkspace) {
-      clearActiveSessionId();
-      workspacesHooks?.setSessionLoading(false);
-      filesStore().clearFileDiff();
-      workspacesHooks?.writeSessionUrl(undefined, 'replace');
+      workspacesHooks?.leaveToDraft();
     }
   }
 
@@ -1202,7 +1161,6 @@ export const useWorkspacesStore = defineStore('kimi.workspaces', () => {
     setSessionCursor,
     openWorkspace,
     applyWorkspaceEvent,
-    clearActiveSession,
     openWorkspaceDraft,
     openNewSessionDraft,
     defaultCreateHostId,
