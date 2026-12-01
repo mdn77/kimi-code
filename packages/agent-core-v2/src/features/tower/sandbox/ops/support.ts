@@ -7,6 +7,7 @@ import {
 } from '#/features/tower/protocol/index';
 import { agentTaskInfo } from '#/agent/task/handler';
 import type { IAgentToolExecutorService } from '#/agent/toolExecutor/toolExecutor';
+import type { ISessionManager } from '#/app/sessionManager/sessionManager';
 import type { ISessionContext } from '#/session/sessionContext/sessionContext';
 import type { ExecutableToolResult } from '#/tool/toolContract';
 
@@ -20,6 +21,25 @@ export const TOWER_MAIN_AGENT_ONLY =
 export const TOWER_MODE_USER_ENABLED_ONLY =
   'tower mode is not active — only the user can enable it (with /tower on), never the agent. ' +
   'Ask the user to turn tower mode on, then drive the tower protocol.';
+
+export async function assertNoConflictingLiveTowerOwner(
+  store: TowerStore,
+  sessionContext: Pick<ISessionContext, 'sessionId'>,
+  sessions: Pick<ISessionManager, 'get'>,
+  message: (owner: string) => string,
+): Promise<void> {
+  const priorOwner = await store.load().then(
+    (state) => state.sessionId,
+    () => undefined,
+  );
+  if (
+    priorOwner !== undefined &&
+    priorOwner !== sessionContext.sessionId &&
+    sessions.get(priorOwner) !== undefined
+  ) {
+    throw new TowerProtocolError(message(priorOwner));
+  }
+}
 
 export function callerName(agentId: string, store: TowerStore, state: TowerState): string {
   return store.resolveCallerName(state, agentId);

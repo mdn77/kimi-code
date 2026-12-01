@@ -1,10 +1,7 @@
 import { IAgentScopeContext } from '#/agent/scopeContext/scopeContext';
 import { ISessionManager } from '#/app/sessionManager/sessionManager';
 import { IAgentTowerService } from '#/features/tower/tower';
-import {
-  TowerProtocolError,
-  type TowerReanchorMissionDigest,
-} from '#/features/tower/protocol/index';
+import type { TowerReanchorMissionDigest } from '#/features/tower/protocol/index';
 import { MAIN_AGENT_ID } from '#/session/agentLifecycle/agentLifecycle';
 import { ISessionContext } from '#/session/sessionContext/sessionContext';
 import { toInputJsonSchema } from '#/tool/input-schema';
@@ -12,6 +9,7 @@ import type { ExecutableTool, ToolExecution } from '#/tool/toolContract';
 
 import { TowerInitInputSchema, type TowerInitInput } from '../schemas';
 import {
+  assertNoConflictingLiveTowerOwner,
   newTowerStore,
   runTowerTool,
   TOWER_MAIN_AGENT_ONLY,
@@ -49,19 +47,13 @@ export class TowerInitOp implements ExecutableTool<TowerInitInput> {
       execute: () =>
         runTowerTool(async () => {
           const store = newTowerStore(this.sessionContext);
-          const priorOwner = await store.load().then(
-            (state) => state.sessionId,
-            () => undefined,
+          await assertNoConflictingLiveTowerOwner(
+            store,
+            this.sessionContext,
+            this.sessions,
+            (owner) =>
+              `tower workspace is owned by a live session (${owner}) — adopting it would retire that session's roster. Use the tower from that session, or close it first.`,
           );
-          if (
-            priorOwner !== undefined &&
-            priorOwner !== this.sessionContext.sessionId &&
-            this.sessions.get(priorOwner) !== undefined
-          ) {
-            throw new TowerProtocolError(
-              `tower workspace is owned by a live session (${priorOwner}) — adopting it would retire that session's roster. Use the tower from that session, or close it first.`,
-            );
-          }
           const result = await store.init(this.sessionContext.sessionId, args.base);
           return {
             output: [

@@ -82,6 +82,13 @@ interface ActionBinding {
   readonly schema: z.ZodType;
 }
 
+const SHARED_ACTIONS: readonly ActionDefinition[] = [
+  { method: 'review', toolName: 'TowerReview', schema: TowerReviewInputSchema, create: (ix) => ix.createInstance(TowerReviewOp) },
+  { method: 'send', toolName: 'TowerSend', schema: TowerSendInputSchema, create: (ix) => ix.createInstance(TowerSendOp) },
+  { method: 'finding', toolName: 'TowerFinding', schema: TowerFindingInputSchema, create: (ix) => ix.createInstance(TowerFindingOp) },
+  { method: 'mission', toolName: 'TowerMission', schema: TowerMissionInputSchema, create: (ix) => ix.createInstance(TowerMissionOp) },
+];
+
 const MAIN_ACTIONS: readonly ActionDefinition[] = [
   { method: 'init', toolName: 'TowerInit', schema: TowerInitInputSchema, create: (ix) => ix.createInstance(TowerInitOp) },
   { method: 'plan', toolName: 'TowerPlan', schema: TowerPlanInputSchema, create: (ix) => ix.createInstance(TowerPlanOp) },
@@ -89,18 +96,12 @@ const MAIN_ACTIONS: readonly ActionDefinition[] = [
   { method: 'merge', toolName: 'TowerMerge', schema: TowerMergeInputSchema, create: (ix) => ix.createInstance(TowerMergeOp) },
   { method: 'rebase', toolName: 'TowerRebase', schema: TowerRebaseInputSchema, create: (ix) => ix.createInstance(TowerRebaseOp) },
   { method: 'teardown', toolName: 'TowerTeardown', schema: TowerTeardownInputSchema, create: (ix) => ix.createInstance(TowerTeardownOp) },
-  { method: 'review', toolName: 'TowerReview', schema: TowerReviewInputSchema, create: (ix) => ix.createInstance(TowerReviewOp) },
-  { method: 'send', toolName: 'TowerSend', schema: TowerSendInputSchema, create: (ix) => ix.createInstance(TowerSendOp) },
-  { method: 'finding', toolName: 'TowerFinding', schema: TowerFindingInputSchema, create: (ix) => ix.createInstance(TowerFindingOp) },
-  { method: 'mission', toolName: 'TowerMission', schema: TowerMissionInputSchema, create: (ix) => ix.createInstance(TowerMissionOp) },
+  ...SHARED_ACTIONS,
 ];
 
 const WORKER_ACTIONS: readonly ActionDefinition[] = [
   { method: 'complete', toolName: 'TowerComplete', schema: TowerCompleteInputSchema, create: (ix) => ix.createInstance(TowerCompleteOp) },
-  { method: 'review', toolName: 'TowerReview', schema: TowerReviewInputSchema, create: (ix) => ix.createInstance(TowerReviewOp) },
-  { method: 'send', toolName: 'TowerSend', schema: TowerSendInputSchema, create: (ix) => ix.createInstance(TowerSendOp) },
-  { method: 'finding', toolName: 'TowerFinding', schema: TowerFindingInputSchema, create: (ix) => ix.createInstance(TowerFindingOp) },
-  { method: 'mission', toolName: 'TowerMission', schema: TowerMissionInputSchema, create: (ix) => ix.createInstance(TowerMissionOp) },
+  ...SHARED_ACTIONS,
 ];
 
 interface TowerActionOutcome {

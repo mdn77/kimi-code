@@ -1,14 +1,13 @@
 import { IAgentScopeContext } from '#/agent/scopeContext/scopeContext';
 import { IAgentToolExecutorService } from '#/agent/toolExecutor/toolExecutor';
 import { ISessionManager } from '#/app/sessionManager/sessionManager';
-import { TowerProtocolError } from '#/features/tower/protocol/index';
 import { MAIN_AGENT_ID } from '#/session/agentLifecycle/agentLifecycle';
 import { ISessionContext } from '#/session/sessionContext/sessionContext';
 import { toInputJsonSchema } from '#/tool/input-schema';
 import type { ExecutableTool, ToolExecution } from '#/tool/toolContract';
 
 import { TowerTeardownInputSchema, type TowerTeardownInput } from '../schemas';
-import { newTowerStore, runningTowerAgentIds, runTowerTool, TOWER_MAIN_AGENT_ONLY } from './support';
+import { assertNoConflictingLiveTowerOwner, newTowerStore, runningTowerAgentIds, runTowerTool, TOWER_MAIN_AGENT_ONLY } from './support';
 
 export class TowerTeardownOp implements ExecutableTool<TowerTeardownInput> {
   readonly name = 'TowerTeardown' as const;
@@ -35,19 +34,13 @@ export class TowerTeardownOp implements ExecutableTool<TowerTeardownInput> {
       execute: () =>
         runTowerTool(async () => {
           const store = newTowerStore(this.sessionContext);
-          const priorOwner = await store.load().then(
-            (state) => state.sessionId,
-            () => undefined,
+          await assertNoConflictingLiveTowerOwner(
+            store,
+            this.sessionContext,
+            this.sessions,
+            (owner) =>
+              `tower workspace is owned by a live session (${owner}) — tearing it down would dismantle that session's fleet. Use tower.teardown from that session, or close it first.`,
           );
-          if (
-            priorOwner !== undefined &&
-            priorOwner !== this.sessionContext.sessionId &&
-            this.sessions.get(priorOwner) !== undefined
-          ) {
-            throw new TowerProtocolError(
-              `tower workspace is owned by a live session (${priorOwner}) — tearing it down would dismantle that session's fleet. Use tower.teardown from that session, or close it first.`,
-            );
-          }
           const liveAgentIds = runningTowerAgentIds(this.tasks);
           const report = await store.teardown({
             force: args.force,
