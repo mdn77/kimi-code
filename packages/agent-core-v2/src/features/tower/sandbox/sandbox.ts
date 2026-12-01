@@ -151,6 +151,8 @@ class SandboxTimeoutError extends Error {}
 export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<TowerSandboxResult> {
   const { code, methods, dispatch, signal, budget, onInterrupt } = options;
   const lines: string[] = [];
+  let retainedChars = 0;
+  let droppedChars = 0;
   let truncated = false;
   let interruptedReason: string | undefined;
   const pendingSleeps = new Set<() => void>();
@@ -202,12 +204,35 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
   };
 
   const hostLog = protectHostFunction((_level: string, line: string) => {
-    if (lines.length >= TOWER_EXEC_MAX_STDOUT_LINES) {
+    if (lines.length >= TOWER_EXEC_MAX_STDOUT_LINES || retainedChars >= budget.maxOutputChars) {
       truncated = true;
+      droppedChars += line.length + 1;
+      return;
+    }
+    const remaining = budget.maxOutputChars - retainedChars;
+    if (line.length > remaining) {
+      truncated = true;
+      const kept = line.slice(0, remaining);
+      lines.push(kept);
+      retainedChars += kept.length + 1;
+      droppedChars += line.length - kept.length;
       return;
     }
     lines.push(line);
+    retainedChars += line.length + 1;
   });
+
+  const finalizeStdout = (): { text: string; truncated: boolean } => {
+    const joined = lines.join('\n');
+    if (!truncated) return { text: joined, truncated: false };
+    const clipped =
+      joined.length > budget.maxOutputChars ? joined.slice(0, budget.maxOutputChars) : joined;
+    const omitted = droppedChars + (joined.length - clipped.length);
+    return {
+      text: `${clipped}\n… [truncated ${String(omitted)} chars]`,
+      truncated: true,
+    };
+  };
 
   const hostDispatch = protectHostFunction(async (method: string, argsJson: string): Promise<string> => {
     if (interruptedReason !== undefined) {
@@ -299,7 +324,7 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
             ),
             interruptedPromise,
           ]);
-    const stdout = truncateText(lines.join('\n'), budget.maxOutputChars);
+    const stdout = finalizeStdout();
     const clippedReturn =
       returnValue === undefined
         ? undefined
@@ -312,8 +337,11 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (interruptedReason === undefined) onInterrupt(message);
-    const stdout = truncateText(lines.join('\n'), budget.maxOutputChars);
+    if (interruptedReason === undefined) {
+      interruptedReason = message;
+      onInterrupt(message);
+    }
+    const stdout = finalizeStdout();
     return {
       stdout: stdout.text,
       isError: true,

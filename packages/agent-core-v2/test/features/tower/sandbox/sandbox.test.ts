@@ -258,6 +258,56 @@ describe('runTowerSandbox', () => {
     expect(result.stdout.length).toBeLessThan(200);
   });
 
+  it('enforces the stdout character budget while capturing lines, not only at final truncation', async () => {
+    const pushed: unknown[] = [];
+    const originalPush = Array.prototype.push;
+    const spy = vi.spyOn(Array.prototype, 'push').mockImplementation(function (
+      this: unknown[],
+      ...items: unknown[]
+    ) {
+      if (typeof items[0] === 'string' && items[0].startsWith('payload:')) {
+        pushed.push(...items);
+      }
+      return originalPush.apply(this, items);
+    });
+    try {
+      const result = await runTowerSandbox(makeOptions(
+        "for (let i = 0; i < 20; i++) console.log('payload:' + 'x'.repeat(5000));",
+        { budget: { timeoutMs: 500, syncTimeoutMs: 100, maxOutputChars: 1000 } },
+      ));
+      expect(result.truncated).toBe(true);
+      const retained = pushed.reduce<number>(
+        (total, item) => total + (typeof item === 'string' ? item.length : 0),
+        0,
+      );
+      expect(retained).toBeLessThanOrEqual(1000);
+      expect(result.stdout).toContain('[truncated');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('closes host dispatch on script errors so sleep cleanup continuations cannot run afterward', async () => {
+    vi.useFakeTimers();
+    try {
+      const dispatch = vi.fn(async () => JSON.stringify({ ok: true }));
+      const result = await runTowerSandbox(makeOptions(
+        "void sleep(60_000).catch(() => tower.echo('late')).catch(() => {}); throw new Error('stop');",
+        {
+          methods: ['echo'],
+          dispatch,
+          budget: { timeoutMs: 100_000, syncTimeoutMs: 100, maxOutputChars: 500 },
+        },
+      ));
+      expect(result.isError).toBe(true);
+      expect(result.errorMessage).toContain('stop');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(dispatch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('blocks host-realm escapes through sleep return values', async () => {
     const result = await runTowerSandbox(makeOptions(
       "try { sleep(0).constructor.constructor('return process')(); return 'escaped'; } catch { return 'blocked'; }",
