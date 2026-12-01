@@ -253,7 +253,9 @@ export class TowerSpawnOp implements ExecutableTool<TowerSpawnInput> {
         const notes: string[] = [];
         if (mission !== undefined) {
           try {
-            const added = await store.addWorktree(mission.worktree, mission.branch, state.base);
+            const added = await store.addWorktree(mission.worktree, mission.branch, state.base, {
+              signal,
+            });
             if (added.spawnBase !== undefined) {
               await store.updateMission(
                 TOWER_NAME,
@@ -267,7 +269,7 @@ export class TowerSpawnOp implements ExecutableTool<TowerSpawnInput> {
               );
             }
           } catch (error) {
-            if (error instanceof TowerProtocolError) throw error;
+            if (error instanceof TowerProtocolError || signal.aborted) throw error;
             notes.push(
               `worktree setup warning (continuing): ${error instanceof Error ? error.message : String(error)}`,
             );

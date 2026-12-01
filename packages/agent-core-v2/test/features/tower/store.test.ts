@@ -4539,6 +4539,59 @@ describe('addWorktree branch ownership', () => {
     expect(added.spawnBase).toBeUndefined();
     expect(await readFile(join(wt, 'src/x/x.ts'), 'utf8')).toBe('x\n');
   });
+
+  it('rejects without creating a worktree when the signal is already aborted', async () => {
+    const [mission] = await store.plan([{ title: 'feature x', scope: ['src/x/**'] }]);
+    const state = await store.load();
+    const controller = new AbortController();
+    controller.abort(new Error('tower exec stopped'));
+
+    await expect(
+      store.addWorktree(mission!.worktree, mission!.branch, state.base, {
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow(/tower exec stopped/);
+    expect(await branchExists(repo, mission!.branch)).toBe(false);
+  });
+
+  it('kills a stuck git worktree add child when the caller signal aborts', async () => {
+    const [mission] = await store.plan([{ title: 'feature x', scope: ['src/x/**'] }]);
+    const state = await store.load();
+    const previousPath = process.env['PATH'] ?? '';
+    const realGit = (await execFileAsync('which', ['git'])).stdout.trim();
+    const wrapperDir = await mkdtemp(join(tmpdir(), 'tower-git-hang-'));
+    const marker = join(wrapperDir, 'started');
+    const controller = new AbortController();
+    try {
+      await writeFile(
+        join(wrapperDir, 'git'),
+        [
+          '#!/bin/sh',
+          'if [ "$1" = "worktree" ]; then',
+          `  : > '${marker}'`,
+          `  exec '${process.execPath}' -e 'setInterval(() => {}, 1000)'`,
+          'fi',
+          `exec '${realGit}' "$@"`,
+          '',
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+      process.env['PATH'] = `${wrapperDir}:${previousPath}`;
+
+      const pending = store.addWorktree(mission!.worktree, mission!.branch, state.base, {
+        signal: controller.signal,
+      });
+      await vi.waitFor(async () => {
+        await stat(marker);
+      }, { timeout: 5_000 });
+      controller.abort(new Error('spawn cancelled'));
+      await expect(pending).rejects.toThrow(/spawn cancelled/);
+      expect(await branchExists(repo, mission!.branch)).toBe(false);
+    } finally {
+      process.env['PATH'] = previousPath;
+      await rm(wrapperDir, { recursive: true, force: true });
+    }
+  });
 });
 
 

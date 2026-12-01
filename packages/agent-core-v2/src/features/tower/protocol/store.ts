@@ -45,6 +45,7 @@ import {
   worktreeAdd,
   worktreeAddNewBranch,
   worktreeRemove,
+  type GitOptions,
 } from './git';
 import { evaluateMissionGate } from './missionGate';
 import type { TowerMissionGateResult, TowerMissionGitObservations } from './missionGate';
@@ -3119,7 +3120,12 @@ export class TowerStore {
     return state.base;
   }
 
-  async addWorktree(worktree: string, branch: string, base: string): Promise<TowerAddWorktreeResult> {
+  async addWorktree(
+    worktree: string,
+    branch: string,
+    base: string,
+    options: GitOptions = {},
+  ): Promise<TowerAddWorktreeResult> {
     const rel = join(WORKTREES_DIR, worktree);
     let spawnBase: string | undefined;
     if (await branchExists(this.repoRoot, branch)) {
@@ -3127,16 +3133,16 @@ export class TowerStore {
       const mission = state.missions.find((m) => m.worktree === worktree && m.branch === branch);
       const registered = await isRegisteredWorktree(this.repoRoot, this.abs(rel));
       const checkedOut = registered
-        ? await tryGit(this.abs(rel), ['rev-parse', '--abbrev-ref', 'HEAD'])
+        ? await tryGit(this.abs(rel), ['rev-parse', '--abbrev-ref', 'HEAD'], options)
         : null;
       if (mission?.owner === undefined && checkedOut?.trim() !== branch) {
         throw new TowerProtocolError(unownedBranchMessage(branch));
       }
-      await worktreeAdd(this.repoRoot, this.abs(rel), branch);
+      await worktreeAdd(this.repoRoot, this.abs(rel), branch, options);
       await this.appendLog(TOWER_NAME, 'worktree.add', { worktree, branch, base, spawn_base: spawnBase });
       return { rel, spawnBase };
     }
-    const dirty = await listBaseDirtyEntries(this.repoRoot);
+    const dirty = await listBaseDirtyEntries(this.repoRoot, options);
     if (dirty.some((entry) => entry.unmerged)) {
       throw new TowerProtocolError(
         'the base checkout has unmerged paths (an in-progress merge, rebase, or cherry-pick) — finish or abort it before spawning workers',
@@ -3163,9 +3169,10 @@ export class TowerStore {
         base,
         dirty.map((entry) => entry.path),
         `tower: snapshot of uncommitted base checkout changes (worktree ${worktree})`,
+        options,
       )) ?? undefined;
     try {
-      await worktreeAddNewBranch(this.repoRoot, this.abs(rel), branch, spawnBase ?? base);
+      await worktreeAddNewBranch(this.repoRoot, this.abs(rel), branch, spawnBase ?? base, options);
     } catch (error) {
       if (await branchExists(this.repoRoot, branch)) {
         throw new TowerProtocolError(unownedBranchMessage(branch));

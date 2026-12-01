@@ -146,13 +146,45 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
   });
   void interruptedPromise.catch(() => {});
 
+  let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+  let remainingMs = budget.timeoutMs;
+  let timerStartedAt = 0;
+  let budgetPaused = true;
+  let activeHostDispatches = 0;
+
   const interrupt = (reason: string): void => {
     if (interruptedReason !== undefined) return;
     interruptedReason = reason;
+    if (budgetTimer !== undefined) {
+      clearTimeout(budgetTimer);
+      budgetTimer = undefined;
+    }
     onInterrupt(reason);
     rejectInterrupted(new SandboxTimeoutError(reason));
     for (const cancel of pendingSleeps) cancel();
     pendingSleeps.clear();
+  };
+
+  const pauseBudgetTimer = (): void => {
+    activeHostDispatches += 1;
+    if (budgetPaused) return;
+    budgetPaused = true;
+    if (budgetTimer !== undefined) {
+      clearTimeout(budgetTimer);
+      budgetTimer = undefined;
+      remainingMs = Math.max(1, remainingMs - (Date.now() - timerStartedAt));
+    }
+  };
+
+  const resumeBudgetTimer = (): void => {
+    activeHostDispatches = Math.max(0, activeHostDispatches - 1);
+    if (!budgetPaused || activeHostDispatches > 0 || interruptedReason !== undefined) return;
+    budgetPaused = false;
+    timerStartedAt = Date.now();
+    budgetTimer = setTimeout(() => {
+      budgetTimer = undefined;
+      interrupt(`tower exec timed out after ${String(budget.timeoutMs)}ms`);
+    }, remainingMs);
   };
 
   const hostLog = protectHostFunction((_level: string, line: string) => {
@@ -170,6 +202,7 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
     if (typeof method !== 'string' || typeof argsJson !== 'string') {
       return JSON.stringify({ ok: false, error: 'tower api arguments must be JSON serializable' });
     }
+    pauseBudgetTimer();
     try {
       const value = await dispatch(method, argsJson);
       return JSON.stringify({ ok: true, value: value ?? null });
@@ -178,6 +211,8 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
         ok: false,
         error: error instanceof Error ? error.message : String(error),
       });
+    } finally {
+      resumeBudgetTimer();
     }
   });
 
@@ -222,9 +257,7 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
   if (signal.aborted) onAbort();
   else signal.addEventListener('abort', onAbort, { once: true });
 
-  const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
-    interrupt(`tower exec timed out after ${String(budget.timeoutMs)}ms`);
-  }, budget.timeoutMs);
+  resumeBudgetTimer();
 
   try {
     if (interruptedReason !== undefined) throw new SandboxTimeoutError(interruptedReason);
@@ -272,7 +305,10 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
       truncated: truncated || stdout.truncated,
     };
   } finally {
-    clearTimeout(timer);
+    if (budgetTimer !== undefined) {
+      clearTimeout(budgetTimer);
+      budgetTimer = undefined;
+    }
     signal.removeEventListener('abort', onAbort);
     for (const cancel of pendingSleeps) cancel();
     pendingSleeps.clear();

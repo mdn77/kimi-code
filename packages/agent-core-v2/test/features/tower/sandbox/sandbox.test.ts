@@ -97,13 +97,112 @@ describe('runTowerSandbox', () => {
 
   it('enforces the wall-clock timeout on hung async calls and interrupts', async () => {
     const onInterrupt = vi.fn();
-    const result = await runTowerSandbox(makeOptions('await tower.hang();', {
+    const result = await runTowerSandbox(makeOptions('await new Promise(() => {});', {
       onInterrupt,
       budget: { timeoutMs: 50, syncTimeoutMs: 100, maxOutputChars: 500 },
     }));
     expect(result.isError).toBe(true);
     expect(result.errorMessage).toContain('timed out after 50ms');
     expect(onInterrupt).toHaveBeenCalledWith('tower exec timed out after 50ms');
+  });
+
+  it('pauses the wall-clock budget while waiting on host dispatch', async () => {
+    vi.useFakeTimers();
+    try {
+      const onInterrupt = vi.fn();
+      let markEntered!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        markEntered = resolve;
+      });
+      let release!: (value: string) => void;
+      const pending = runTowerSandbox(makeOptions(
+        "const value = await tower.echo('slow'); return value.method;",
+        {
+          onInterrupt,
+          budget: { timeoutMs: 40, syncTimeoutMs: 100, maxOutputChars: 500 },
+          dispatch: () => {
+            markEntered();
+            return new Promise<string>((resolve) => {
+              release = resolve;
+            });
+          },
+        },
+      ));
+      await entered;
+      vi.advanceTimersByTime(5_000);
+      expect(onInterrupt).not.toHaveBeenCalled();
+      release(JSON.stringify({ method: 'echo' }));
+      const result = await pending;
+      expect(result.isError).toBe(false);
+      expect(result.returnValue).toBe('echo');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('resumes the remaining wall-clock budget after host dispatch settles', async () => {
+    vi.useFakeTimers();
+    try {
+      const onInterrupt = vi.fn();
+      const pending = runTowerSandbox(makeOptions(
+        "await tower.echo('slow'); await new Promise(() => {});",
+        {
+          onInterrupt,
+          budget: { timeoutMs: 40, syncTimeoutMs: 100, maxOutputChars: 500 },
+          dispatch: async () => {
+            vi.advanceTimersByTime(5_000);
+            return JSON.stringify({ method: 'echo' });
+          },
+        },
+      ));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onInterrupt).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(40);
+      const result = await pending;
+      expect(result.isError).toBe(true);
+      expect(result.errorMessage).toContain('timed out after 40ms');
+      expect(onInterrupt).toHaveBeenCalledWith('tower exec timed out after 40ms');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the budget paused until every concurrent host dispatch settles', async () => {
+    vi.useFakeTimers();
+    try {
+      const onInterrupt = vi.fn();
+      const releases = new Map<string, (value: string) => void>();
+      let markBothEntered!: () => void;
+      let enteredCount = 0;
+      const bothEntered = new Promise<void>((resolve) => {
+        markBothEntered = resolve;
+      });
+      const pending = runTowerSandbox(makeOptions(
+        "const [a, b] = await Promise.all([tower.echo('a'), tower.echo('b')]); return a.args[0] + b.args[0];",
+        {
+          onInterrupt,
+          budget: { timeoutMs: 40, syncTimeoutMs: 100, maxOutputChars: 500 },
+          dispatch: (_method, argsJson) => {
+            const key = (JSON.parse(argsJson) as string[])[0]!;
+            enteredCount += 1;
+            if (enteredCount === 2) markBothEntered();
+            return new Promise<string>((resolve) => {
+              releases.set(key, resolve);
+            });
+          },
+        },
+      ));
+      await bothEntered;
+      releases.get('a')!(JSON.stringify({ args: ['a'] }));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(onInterrupt).not.toHaveBeenCalled();
+      releases.get('b')!(JSON.stringify({ args: ['b'] }));
+      const result = await pending;
+      expect(result.isError).toBe(false);
+      expect(result.returnValue).toBe('ab');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('aborts promptly when the outer signal fires', async () => {
