@@ -33,17 +33,17 @@ import { IAgentLifecycleService } from '#/session/agentLifecycle/agentLifecycle'
 import { ISessionContext } from '#/session/sessionContext/sessionContext';
 import type { ExecutableTool } from '#/tool/toolContract';
 
-import { TowerInitOp } from '#/features/tower/exec/ops/init';
-import { TowerPlanOp } from '#/features/tower/exec/ops/plan';
-import { TowerMergeOp } from '#/features/tower/exec/ops/merge';
-import { TowerRebaseOp } from '#/features/tower/exec/ops/rebase';
-import { TowerCompleteOp } from '#/features/tower/exec/ops/complete';
-import { TowerTeardownOp } from '#/features/tower/exec/ops/teardown';
-import { TowerSendOp } from '#/features/tower/exec/ops/send';
-import { TowerReviewOp } from '#/features/tower/exec/ops/review';
-import { TowerMissionOp } from '#/features/tower/exec/ops/mission';
-import { readTowerStatus, readTowerStatusSummary } from '#/features/tower/exec/ops/statusReader';
-import { callerName, TOWER_MODE_USER_ENABLED_ONLY } from '#/features/tower/exec/ops/support';
+import { TowerInitOp } from '#/features/tower/sandbox/ops/init';
+import { TowerPlanOp } from '#/features/tower/sandbox/ops/plan';
+import { TowerMergeOp } from '#/features/tower/sandbox/ops/merge';
+import { TowerRebaseOp } from '#/features/tower/sandbox/ops/rebase';
+import { TowerCompleteOp } from '#/features/tower/sandbox/ops/complete';
+import { TowerTeardownOp } from '#/features/tower/sandbox/ops/teardown';
+import { TowerSendOp } from '#/features/tower/sandbox/ops/send';
+import { TowerReviewOp } from '#/features/tower/sandbox/ops/review';
+import { TowerMissionOp } from '#/features/tower/sandbox/ops/mission';
+import { readTowerStatus, readTowerStatusSummary } from '#/features/tower/sandbox/ops/statusReader';
+import { callerName, TOWER_MODE_USER_ENABLED_ONLY } from '#/features/tower/sandbox/ops/support';
 
 import { executeTool } from '../../../tools/fixtures/execute-tool';
 import { stubAgentContext } from '../../../agent/agentContext/stubs';

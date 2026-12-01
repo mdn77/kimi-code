@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   runTowerSandbox,
   type RunTowerSandboxOptions,
-} from '#/features/tower/exec/sandbox';
+} from '#/features/tower/sandbox/sandbox';
 
 function makeOptions(
   code: string,
@@ -116,6 +116,36 @@ describe('runTowerSandbox', () => {
     }));
     expect(result.isError).toBe(true);
     expect(onInterrupt).toHaveBeenCalled();
+  });
+
+  it('keeps host error objects out of the sandbox realm on dispatch failures', async () => {
+    const result = await runTowerSandbox(makeOptions(
+      "try { await tower.boom(); return 'no-throw'; } catch (e) { try { e.constructor.constructor('return process')(); return 'escaped'; } catch { return e.message; } }",
+      {
+        methods: ['boom'],
+        dispatch: async () => {
+          throw new TypeError('kaboom');
+        },
+      },
+    ));
+    expect(result.isError).toBe(false);
+    expect(result.returnValue).toBe('kaboom');
+  });
+
+  it('settles immediately on abort even when awaiting a non-settling local promise', async () => {
+    const controller = new AbortController();
+    const onInterrupt = vi.fn();
+    const pending = runTowerSandbox(makeOptions('await new Promise(() => {});', {
+      signal: controller.signal,
+      onInterrupt,
+      budget: { timeoutMs: 100_000, syncTimeoutMs: 100, maxOutputChars: 500 },
+    }));
+    await Promise.resolve();
+    controller.abort();
+    const result = await pending;
+    expect(result.isError).toBe(true);
+    expect(result.errorMessage).toContain('aborted');
+    expect(onInterrupt).toHaveBeenCalledWith('tower exec aborted');
   });
 
   it('truncates oversized stdout', async () => {

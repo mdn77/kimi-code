@@ -24,8 +24,8 @@ import { IFlagService } from '#/app/flag/flag';
 import { TowerStore, TOWER_GIT_CONCURRENCY } from '#/features/tower/protocol/index';
 import { IAgentTowerService, TOWER_FLAG_ID, TOWER_WORKER_PROFILE } from '#/features/tower/tower';
 import { _setTowerFeatureAssembledForTests } from '#/features/tower/towerFeature';
-import { ITowerExecTool } from '#/features/tower/exec/exec';
-import { TowerExecTool } from '#/features/tower/exec/execTool';
+import { ITowerExecTool } from '#/features/tower/sandbox/exec';
+import { TowerExecTool } from '#/features/tower/sandbox/execTool';
 import { ISessionContext } from '#/session/sessionContext/sessionContext';
 import { IAgentLifecycleService } from '#/session/agentLifecycle/agentLifecycle';
 import { ISessionSubagentService, type AgentRunHandle } from '#/session/subagent/subagent';
@@ -161,6 +161,29 @@ describe('TowerExecTool', () => {
         expect(tools.some((tool) => tool.name === 'TowerExec' && tool.deferred !== true)).toBe(true);
       }
     }, { enter: false, initialize: false });
+  });
+
+  it('rejects non-string inbox acknowledgement ids before writing to tower state', async (context) => {
+    await withTowerAgent(context, async (agent, repo) => {
+      const store = new TowerStore(repo);
+      const before = JSON.stringify(await store.load());
+      const result = await executeTool(agent.get(ITowerExecTool), {
+        args: {
+          code: `
+            try {
+              await tower.inbox.ack({ message_ids: [{ messageId: 'x' }] });
+              console.log('accepted');
+            } catch (e) {
+              console.log(e.message);
+            }
+          `,
+        },
+        ...execContext('exec_bad_ack'),
+      });
+      expect(result.isError, outputText(result)).not.toBe(true);
+      expect(outputText(result)).toContain('non-empty string[]');
+      expect(JSON.stringify(await store.load())).toBe(before);
+    });
   });
 
   it('distills status, missions, and gate into a compact summary', async (context) => {
@@ -391,15 +414,16 @@ describe('TowerExecTool', () => {
       const result = await executeTool(workerExec, {
         args: {
           code: `
+            const s = await tower.status();
             const note = await tower.mission({ id: '${mission!.id}', note: 'progress' });
             const done = await tower.complete({ report: 'implemented and tested' });
-            console.log(JSON.stringify({ note: note.ok, done: done.ok }));
+            console.log(JSON.stringify({ active: s.active, note: note.ok, done: done.ok }));
           `,
         },
         ...execContext('worker_ok'),
       });
       expect(result.isError, outputText(result)).not.toBe(true);
-      expect(JSON.parse(outputText(result))).toEqual({ note: true, done: true });
+      expect(JSON.parse(outputText(result))).toEqual({ active: true, note: true, done: true });
       const state = await store.load();
       expect(state.missions.find((m) => m.id === mission!.id)?.status).toBe('completed');
     });

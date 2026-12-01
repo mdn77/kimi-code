@@ -74,7 +74,7 @@ import {
 } from './tower';
 import { isTowerFeatureAssembled } from './towerFeature';
 import { TowerInboxSent, TowerModeEnter, TowerModeExit, towerKey, towerOwnerKey } from './towerOps';
-import { newTowerStore, runningTowerAgentIds } from './exec/ops/support';
+import { newTowerStore, runningTowerAgentIds } from './sandbox/ops/support';
 
 export const TOWER_MODE_TOOLS: readonly string[] = TOWER_TOOL_NAMES;
 const TOWER_FLAG_VETO_TOOLS: ReadonlySet<string> = new Set(TOWER_TOOL_NAMES);

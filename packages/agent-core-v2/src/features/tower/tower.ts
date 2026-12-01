@@ -24,18 +24,18 @@ export const REMOVED_TOWER_TOOL_NAMES: ReadonlySet<string> = new Set(
 
 export const TOWER_MAIN_EXECUTION_TOOL_NAMES: readonly string[] = [
   'TowerExec',
-  ...Object.keys(REMOVED_TOWER_TOOL_API).filter((name) => name !== 'TowerComplete'),
+  ...Object.keys(REMOVED_TOWER_TOOL_API).filter(
+    (name) => name !== 'TowerComplete' && name !== 'TowerInbox' && name !== 'TowerStatus',
+  ),
 ];
 
 export const TOWER_WORKER_EXECUTION_TOOL_NAMES: readonly string[] = [
   'TowerExec',
   'TowerComplete',
   'TowerSend',
-  'TowerInbox',
   'TowerFinding',
   'TowerReview',
   'TowerMission',
-  'TowerStatus',
 ];
 
 export const TOWER_SANDBOX_OP_METADATA = 'tower-sandbox-op';

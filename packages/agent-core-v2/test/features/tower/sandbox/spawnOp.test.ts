@@ -26,9 +26,9 @@ import {
   type LegacyToolAgentContext,
   type ToolExecutionResponse,
 } from '#/tool/executor';
-import type { TowerSpawnInput } from '#/features/tower/exec/schemas';
-import { TowerSpawnOp } from '#/features/tower/exec/ops/spawn';
-import { TOWER_MODE_USER_ENABLED_ONLY } from '#/features/tower/exec/ops/support';
+import type { TowerSpawnInput } from '#/features/tower/sandbox/schemas';
+import { TowerSpawnOp } from '#/features/tower/sandbox/ops/spawn';
+import { TOWER_MODE_USER_ENABLED_ONLY } from '#/features/tower/sandbox/ops/support';
 import { IConfigService } from '#/app/config/config';
 import { IEventBus } from '#/app/event/eventBus';
 import { EventBusService } from '#/app/event/eventBusService';

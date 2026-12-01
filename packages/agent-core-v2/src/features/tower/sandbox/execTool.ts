@@ -237,7 +237,7 @@ export class TowerExecTool implements ITowerExecTool {
   private async read(method: ReadMethod, input: unknown): Promise<unknown> {
     if (method === 'status') {
       return readTowerStatus({
-        active: !this.isWorker && this.tower.isActive,
+        active: this.isWorker ? true : this.tower.isActive,
         cwd: this.sessionContext.cwd,
         agentId: this.scopeContext.agentId,
         toolExecutor: this.toolExecutor,
@@ -273,8 +273,11 @@ export class TowerExecTool implements ITowerExecTool {
         : store.readUnreadInbox(caller, limit);
     }
     const options = (input ?? {}) as { readonly message_ids?: readonly string[] };
-    if (!Array.isArray(options.message_ids)) {
-      throw new TypeError('tower.inbox.ack requires { message_ids: string[] }');
+    if (
+      !Array.isArray(options.message_ids) ||
+      options.message_ids.some((id) => typeof id !== 'string' || id.trim().length === 0)
+    ) {
+      throw new TypeError('tower.inbox.ack requires { message_ids: non-empty string[] }');
     }
     const remaining = await store.ackInbox(caller, options.message_ids);
     return { remaining };

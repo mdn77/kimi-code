@@ -26,15 +26,13 @@ describe('tower-worker profile', () => {
       'TowerExec',
       'TowerComplete',
       'TowerSend',
-      'TowerInbox',
       'TowerFinding',
       'TowerReview',
       'TowerMission',
-      'TowerStatus',
     ]) {
       expect(tools).toContain(name);
     }
-    for (const name of ['TowerInit', 'TowerPlan', 'TowerSpawn', 'TowerMerge', 'TowerRebase', 'TowerTeardown']) {
+    for (const name of ['TowerInit', 'TowerPlan', 'TowerSpawn', 'TowerMerge', 'TowerRebase', 'TowerTeardown', 'TowerInbox', 'TowerStatus']) {
       expect(tools).not.toContain(name);
     }
   });

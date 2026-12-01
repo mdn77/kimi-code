@@ -11,8 +11,8 @@ import { registerFeature } from '#/features/featureRegistry';
 import { TOWER_FLAG_ID, TOWER_WORKER_PROFILE } from './tower';
 import { ITowerRateLimitService } from './towerRateLimit';
 import { TowerRateLimitService } from './towerRateLimitService';
-import { ITowerExecTool } from './exec/exec';
-import { TowerExecTool } from './exec/execTool';
+import { ITowerExecTool } from './sandbox/exec';
+import { TowerExecTool } from './sandbox/execTool';
 import { TOWER_WORKER_PROFILE_DEF } from './workerProfile';
 
 export const TOWER_TOOL_CONTRIBUTIONS = [
