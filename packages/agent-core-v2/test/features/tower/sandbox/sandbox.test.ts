@@ -266,6 +266,34 @@ describe('runTowerSandbox', () => {
     expect(result.returnValue).toBe('blocked');
   });
 
+  it('blocks host-realm escapes through cancelled sleep rejection values', async () => {
+    let markReported!: (value: string) => void;
+    const reported = new Promise<string>((resolve) => {
+      markReported = resolve;
+    });
+    const result = await runTowerSandbox(makeOptions(
+      `void sleep(60_000).catch(async (e) => {
+         let escaped = false;
+         try { e.constructor.constructor('return process')(); escaped = true; } catch {}
+         await tower.echo({ escaped, message: e.message });
+       });
+       return 1;`,
+      {
+        budget: { timeoutMs: 100_000, syncTimeoutMs: 100, maxOutputChars: 500 },
+        dispatch: async (_method, argsJson) => {
+          markReported(argsJson);
+          return JSON.stringify({ ok: true });
+        },
+      },
+    ));
+    expect(result.isError).toBe(false);
+    expect(result.returnValue).toBe('1');
+    const payload = JSON.parse(await reported) as [{ escaped: boolean; message: string }];
+    expect(payload[0]!.escaped).toBe(false);
+    expect(payload[0]!.message).toBe('sleep interrupted');
+    await Promise.resolve();
+  });
+
   it('cleans up un-awaited sleeps without leaking rejections', async () => {
     const result = await runTowerSandbox(makeOptions('sleep(1000); return 1;'));
     expect(result.isError).toBe(false);
@@ -288,6 +316,41 @@ describe('runTowerSandbox', () => {
     expect(result.returnValue).toBe('1');
     expect(finished).toEqual(['flip']);
     await Promise.resolve();
+  });
+
+  it('drains chained un-awaited tower calls to a fixed point before returning', async () => {
+    const events: string[] = [];
+    let releaseBoom!: () => void;
+    const dispatch = async (method: string): Promise<string> => {
+      if (method === 'flip') {
+        events.push('flip');
+        return JSON.stringify({ ok: true });
+      }
+      events.push('boom:start');
+      await new Promise<void>((resolve) => {
+        releaseBoom = resolve;
+      });
+      events.push('boom:end');
+      throw new Error('kaboom');
+    };
+    const pending = runTowerSandbox(makeOptions(
+      'void tower.flip().then(() => tower.boom()).catch(() => {}); return 1;',
+      { methods: ['flip', 'boom'], dispatch },
+    ));
+    await vi.waitFor(() => {
+      expect(events).toContain('boom:start');
+    });
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    releaseBoom();
+    const result = await pending;
+    expect(result.isError).toBe(false);
+    expect(result.returnValue).toBe('1');
+    expect(events).toEqual(['flip', 'boom:start', 'boom:end']);
   });
 
   it('scopes circular-reference tracking to each logged value', async () => {

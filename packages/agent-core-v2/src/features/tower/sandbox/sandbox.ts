@@ -78,7 +78,17 @@ const BOOTSTRAP = `
     ),
   );
   globalThis.sleep = (ms) => {
-    const promise = Promise.resolve().then(() => rawSleep(ms));
+    const promise = Promise.resolve()
+      .then(() => rawSleep(ms))
+      .catch((reason) => {
+        const message =
+          typeof reason === 'string'
+            ? reason
+            : reason && typeof reason.message === 'string'
+              ? reason.message
+              : 'sleep interrupted';
+        throw new Error(message);
+      });
     const swallow = () => {};
     void promise.then(swallow, swallow);
     return promise;
@@ -118,7 +128,11 @@ const BOOTSTRAP = `
   };
   globalThis.tower = freeze(api);
   Object.defineProperty(globalThis, '__drainTowerOps', {
-    value: () => Promise.allSettled([...pendingOps]).then(() => undefined),
+    value: async () => {
+      while (pendingOps.size > 0) {
+        await Promise.allSettled([...pendingOps]);
+      }
+    },
     configurable: true,
   });
 })()
