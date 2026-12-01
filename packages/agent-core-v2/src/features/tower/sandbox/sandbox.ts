@@ -282,6 +282,8 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
       timeout: budget.syncTimeoutMs,
     }) as Promise<unknown>;
     const value = await Promise.race([execution, interruptedPromise]);
+    for (const cancel of pendingSleeps) cancel();
+    pendingSleeps.clear();
     const drain = new Script('__drainTowerOps()', {
       filename: 'tower-exec-drain.js',
     }).runInContext(context, {

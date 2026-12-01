@@ -345,6 +345,17 @@ export class TowerSpawnOp implements ExecutableTool<TowerSpawnInput> {
           } catch (error) {
             controller.abort(error);
             await this.agentLifecycle.remove(createdContext).catch(() => {});
+            await store
+              .markAgentDied(
+                createdAgentId,
+                'failed',
+                error instanceof Error ? error.message : String(error),
+                this.sessionContext.sessionId,
+              )
+              .then(
+                () => undefined,
+                () => undefined,
+              );
             throw error;
           }
 

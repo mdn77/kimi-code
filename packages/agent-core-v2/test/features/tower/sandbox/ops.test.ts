@@ -1060,6 +1060,35 @@ describe('tower status', () => {
     expect(await readStatusSummary()).toContain('Dead workers (1):');
   });
 
+  it('warns when a reviewer on an open mission dies instead of only checking mission owners', async () => {
+    await initViaTool();
+    await run(ix.createInstance(TowerPlanOp), {
+      missions: [{ title: 'Build engine', scope: ['src/engine/**'] }],
+    });
+    const store = new TowerStore(repo);
+    await store.registerAgent({
+      name: 'r1',
+      kind: 'reviewer',
+      agentId: 'agent-r1',
+      reviewTarget: 'feat/build-engine',
+      reviewMissionId: 'M1',
+      spawnedAt: new Date().toISOString(),
+    });
+    await store.markAgentDied('agent-r1', 'failed', 'provider blew up');
+
+    const status = await readStatus();
+    if (!status.initialized) throw new Error('expected initialized status');
+    expect(status.deathWarnings).toHaveLength(1);
+    expect(status.deathWarnings[0]).toMatchObject({
+      missionId: 'M1',
+      agentName: 'r1',
+      kind: 'reviewer',
+      stoppedByUser: false,
+    });
+    expect(status.deathWarnings[0]?.message).toContain('reviewer r1 died');
+    expect(status.deathWarnings[0]?.message).toContain('one-shot');
+  });
+
   it('orders death warnings by death time before applying the detail limit', async () => {
     await initViaTool();
     const store = new TowerStore(repo);

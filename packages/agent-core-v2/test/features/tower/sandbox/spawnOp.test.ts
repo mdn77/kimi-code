@@ -476,6 +476,31 @@ describe('TowerSpawnOp', () => {
     expect(result.isError, JSON.stringify(result)).toBeUndefined();
   });
 
+  it('marks the roster entry died when activity logging fails after registration', async () => {
+    const forced = vi
+      .spyOn(TowerStore.prototype, 'appendLog')
+      .mockImplementation(async (_actor, event) => {
+        if (event === 'spawn') throw new Error('log unwritable');
+        return Promise.resolve();
+      });
+    try {
+      const result = await execute(WORKER_ARGS);
+
+      expect(result.isError).toBe(true);
+      expect(result.output).toContain('log unwritable');
+      expect(runAgent).not.toHaveBeenCalled();
+      const entry = (await store.load()).roster.agents.find((agent) => agent.agentId === 'agent-7');
+      expect(entry).toMatchObject({
+        name: 'agent-build',
+        deathStatus: 'failed',
+        deathReason: 'log unwritable',
+      });
+      expect(entry?.diedAt).toBeTruthy();
+    } finally {
+      forced.mockRestore();
+    }
+  });
+
   it('marks the roster entry died when the first turn fails to start after registration', async () => {
     runAgent.mockRejectedValueOnce(new Error('turn rejected'));
 

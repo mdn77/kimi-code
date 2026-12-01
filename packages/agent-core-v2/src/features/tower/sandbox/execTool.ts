@@ -28,6 +28,9 @@ import {
 import {
   TowerCompleteInputSchema,
   TowerFindingInputSchema,
+  TowerGateReadInputSchema,
+  TowerInboxAckInputSchema,
+  TowerInboxListInputSchema,
   TowerInitInputSchema,
   TowerMergeInputSchema,
   TowerMissionInputSchema,
@@ -111,6 +114,17 @@ interface TowerActionOutcome {
   readonly fields: Readonly<Record<string, unknown>>;
 }
 
+function parseTowerInput<T>(method: string, schema: z.ZodType<T>, input: unknown): T {
+  const parsed = schema.safeParse(input ?? {});
+  if (!parsed.success) {
+    const detail = parsed.error.issues
+      .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+      .join('; ');
+    throw new TypeError(`invalid arguments for tower.${method}: ${detail}`);
+  }
+  return parsed.data;
+}
+
 export class TowerExecTool implements ITowerExecTool {
   declare readonly _serviceBrand: undefined;
   readonly name = TOWER_EXEC_TOOL_NAME;
@@ -190,13 +204,10 @@ export class TowerExecTool implements ITowerExecTool {
       if (action === undefined) {
         throw new Error(`unknown or disallowed tower api method: ${method}`);
       }
-      const parsed = action.schema.safeParse(callArgs[0] ?? {});
-      if (!parsed.success) {
-        throw new Error(`invalid arguments for tower.${method}: ${parsed.error.issues.map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`).join('; ')}`);
-      }
+      const payload = parseTowerInput(method, action.schema, callArgs[0]);
       const outcome = await this.callActionTool(
         action.toolName,
-        parsed.data,
+        payload,
         ctx,
         step,
         inflight,
@@ -208,6 +219,7 @@ export class TowerExecTool implements ITowerExecTool {
       return JSON.stringify(outcome);
     };
 
+    const interruptedStops: Promise<unknown>[] = [];
     const result = await runTowerSandbox({
       code: args.code,
       methods: this.methods,
@@ -219,9 +231,12 @@ export class TowerExecTool implements ITowerExecTool {
         maxOutputChars: TOWER_EXEC_MAX_OUTPUT_CHARS,
       },
       onInterrupt: (reason) => {
-        for (const handler of inflight) void handler.stop(reason);
+        for (const handler of inflight) {
+          interruptedStops.push(handler.stop(reason).catch(() => {}));
+        }
       },
     });
+    await Promise.all(interruptedStops);
 
     const sections: string[] = [];
     if (result.stdout.length > 0) sections.push(result.stdout);
@@ -253,7 +268,7 @@ export class TowerExecTool implements ITowerExecTool {
     }
     if (method === 'gate') {
       if (this.isWorker) throw new Error('tower.gate is only available to the main agent');
-      const options = (input ?? {}) as { readonly mission_id?: string };
+      const options = parseTowerInput(method, TowerGateReadInputSchema, input);
       return readTowerGate({
         cwd: this.sessionContext.cwd,
         toolExecutor: this.toolExecutor,
@@ -264,22 +279,13 @@ export class TowerExecTool implements ITowerExecTool {
     const state = await store.load();
     const caller = callerName(this.scopeContext.agentId, store, state);
     if (method === 'inbox.list') {
-      const options = (input ?? {}) as {
-        readonly limit?: number;
-        readonly include_read?: boolean;
-      };
+      const options = parseTowerInput(method, TowerInboxListInputSchema, input);
       const limit = options.limit ?? 20;
       return options.include_read === true
         ? store.readInbox(caller, limit)
         : store.readUnreadInbox(caller, limit);
     }
-    const options = (input ?? {}) as { readonly message_ids?: readonly string[] };
-    if (
-      !Array.isArray(options.message_ids) ||
-      options.message_ids.some((id) => typeof id !== 'string' || id.trim().length === 0)
-    ) {
-      throw new TypeError('tower.inbox.ack requires { message_ids: non-empty string[] }');
-    }
+    const options = parseTowerInput(method, TowerInboxAckInputSchema, input);
     const remaining = await store.ackInbox(caller, options.message_ids);
     return { remaining };
   }

@@ -141,5 +141,24 @@ export const TowerTeardownInputSchema = z
     dry_run: z.boolean().optional(),
   })
   .strict();
+
+export const TowerGateReadInputSchema = z
+  .object({
+    mission_id: z.string().trim().min(1).optional(),
+  })
+  .strict();
+
+export const TowerInboxListInputSchema = z
+  .object({
+    limit: z.number().int().positive().optional(),
+    include_read: z.boolean().optional(),
+  })
+  .strict();
+
+export const TowerInboxAckInputSchema = z
+  .object({
+    message_ids: z.array(z.string().trim().min(1)).min(1),
+  })
+  .strict();
 export type TowerTeardownInput = z.infer<typeof TowerTeardownInputSchema>;
 

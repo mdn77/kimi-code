@@ -318,6 +318,41 @@ describe('runTowerSandbox', () => {
     await Promise.resolve();
   });
 
+  it('cancels pending sleeps before draining so their continuations settle before return', async () => {
+    const events: string[] = [];
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let release!: () => void;
+    const pending = runTowerSandbox(makeOptions(
+      'void sleep(60_000).catch(() => tower.echo(1)); return 1;',
+      {
+        budget: { timeoutMs: 100_000, syncTimeoutMs: 100, maxOutputChars: 500 },
+        dispatch: async () => {
+          markStarted();
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          events.push('echo:end');
+          return JSON.stringify({ ok: true });
+        },
+      },
+    ));
+    await started;
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    release();
+    const result = await pending;
+    expect(result.isError).toBe(false);
+    expect(result.returnValue).toBe('1');
+    expect(events).toEqual(['echo:end']);
+  });
+
   it('drains chained un-awaited tower calls to a fixed point before returning', async () => {
     const events: string[] = [];
     let releaseBoom!: () => void;

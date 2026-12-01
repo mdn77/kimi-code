@@ -181,8 +181,82 @@ describe('TowerExecTool', () => {
         ...execContext('exec_bad_ack'),
       });
       expect(result.isError, outputText(result)).not.toBe(true);
-      expect(outputText(result)).toContain('non-empty string[]');
+      expect(outputText(result)).toContain('invalid arguments for tower.inbox.ack');
       expect(JSON.stringify(await store.load())).toBe(before);
+    });
+  });
+
+  it('throws on malformed read options instead of silently returning empty data', async (context) => {
+    await withTowerAgent(context, async (agent, repo) => {
+      const store = new TowerStore(repo);
+      await store.send('w1', { to: 'tower', subject: 'review-request', body: 'pending' });
+      const result = await executeTool(agent.get(ITowerExecTool), {
+        args: {
+          code: `
+            try {
+              await tower.inbox.list({ limit: 'many' });
+              console.log('accepted');
+            } catch (e) {
+              console.log(e.message);
+            }
+            try {
+              await tower.gate({ mission_id: 7 });
+              console.log('accepted-gate');
+            } catch (e) {
+              console.log(e.message);
+            }
+          `,
+        },
+        ...execContext('exec_bad_read'),
+      });
+      expect(result.isError, outputText(result)).not.toBe(true);
+      expect(outputText(result)).toContain('invalid arguments for tower.inbox.list');
+      expect(outputText(result)).toContain('invalid arguments for tower.gate');
+      expect(outputText(result)).not.toContain('accepted');
+    });
+  });
+
+  it('waits for delegated actions to settle when TowerExec is interrupted', async (context) => {
+    await withTowerAgent(context, async (agent) => {
+      let releaseHook!: () => void;
+      let markEntered!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        markEntered = resolve;
+      });
+      const hookGate = new Promise<void>((resolve) => {
+        releaseHook = resolve;
+      });
+      const registration = agent.get(IAgentToolExecutorService).registerHook({
+        starting: async (event) => {
+          if (event.call.name !== 'TowerSend') return undefined;
+          markEntered();
+          await hookGate;
+          return undefined;
+        },
+      });
+      try {
+        const controller = new AbortController();
+        const pending = executeTool(agent.get(ITowerExecTool), {
+          args: { code: "await tower.send({ to: 'all', subject: 's', body: 'b' });" },
+          turnId: 2,
+          toolCallId: 'exec_interrupt',
+          signal: controller.signal,
+        });
+        await entered;
+        controller.abort(new Error('user cancelled'));
+        let settled = false;
+        void pending.then(() => {
+          settled = true;
+        });
+        await Promise.resolve();
+        expect(settled).toBe(false);
+        releaseHook();
+        const result = await pending;
+        expect(result.isError).toBe(true);
+        expect(outputText(result)).toContain('aborted');
+      } finally {
+        registration.dispose();
+      }
     });
   });
 

@@ -194,18 +194,37 @@ export async function readTowerGate(input: ReadTowerGateInput): Promise<GateEntr
 }
 
 export function towerDeathWarnings(state: TowerStateView): readonly TowerDeathWarning[] {
-  const deadByName = new Map(
-    state.roster.agents.filter((agent) => agent.diedAt !== undefined).map((agent) => [agent.name, agent]),
-  );
   const warnings: TowerDeathWarning[] = [];
   for (const mission of state.missions) {
-    if (mission.owner === undefined) continue;
     if (mission.status === 'merged' || mission.status === 'abandoned') continue;
-    const entry = deadByName.get(mission.owner);
-    if (entry === undefined || entry.diedAt === undefined) continue;
-    const deathStatus = entry.deathStatus ?? 'unknown';
-    const stoppedByUser = entry.deathReason?.trim() === userCancellationReason().message;
-    if (stoppedByUser) {
+    const dead = state.roster.agents.filter(
+      (agent) =>
+        agent.diedAt !== undefined &&
+        (agent.kind === 'reviewer'
+          ? agent.reviewMissionId === mission.id ||
+            (agent.reviewMissionId === undefined && agent.reviewTarget === mission.branch)
+          : mission.owner !== undefined && agent.name === mission.owner),
+    );
+    for (const entry of dead) {
+      if (entry.diedAt === undefined) continue;
+      const deathStatus = entry.deathStatus ?? 'unknown';
+      const stoppedByUser = entry.deathReason?.trim() === userCancellationReason().message;
+      if (stoppedByUser) {
+        warnings.push({
+          missionId: mission.id,
+          agentId: entry.agentId,
+          agentName: entry.name,
+          kind: entry.kind,
+          diedAt: entry.diedAt,
+          deathStatus: entry.deathStatus,
+          stoppedByUser: true,
+          message:
+            entry.kind === 'reviewer'
+              ? `${mission.id} reviewer ${entry.name} was stopped by the user (${deathStatus}) — dead by intent: never replace it unless the human asks`
+              : `${mission.id} owner ${entry.name} was stopped by the user (${deathStatus}) — dead by intent: never resume it and do not reassign the mission unless the human asks`,
+        });
+        continue;
+      }
       warnings.push({
         missionId: mission.id,
         agentId: entry.agentId,
@@ -213,24 +232,13 @@ export function towerDeathWarnings(state: TowerStateView): readonly TowerDeathWa
         kind: entry.kind,
         diedAt: entry.diedAt,
         deathStatus: entry.deathStatus,
-        stoppedByUser: true,
-        message: `${mission.id} owner ${entry.name} was stopped by the user (${deathStatus}) — dead by intent: never resume it and do not reassign the mission unless the human asks`,
+        stoppedByUser: false,
+        message:
+          entry.kind === 'reviewer'
+            ? `${mission.id} reviewer ${entry.name} died (${deathStatus}) — diagnose first: check the death status/reason and task state. A reviewer is one-shot: do not resume it or another roster agent; after diagnosis, spawn a fresh reviewer only if the mission still needs one`
+            : `${mission.id} owner ${entry.name} died (${deathStatus}) — diagnose first: check why it died (the died entry's status/reason, its task state) before reviving anything. Resume with Agent(resume="${entry.agentId}", run_in_background=true, prompt="...") (foreground only when background task tools are unavailable) or reassign the mission only when the cause is transient (lost contact, timeout, OOM); a systematic cause (code or environment defect) is fixed or escalated to the human before any revive`,
       });
-      continue;
     }
-    warnings.push({
-      missionId: mission.id,
-      agentId: entry.agentId,
-      agentName: entry.name,
-      kind: entry.kind,
-      diedAt: entry.diedAt,
-      deathStatus: entry.deathStatus,
-      stoppedByUser: false,
-      message:
-        entry.kind === 'reviewer'
-          ? `${mission.id} reviewer ${entry.name} died (${deathStatus}) — diagnose first: check the death status/reason and task state. A reviewer is one-shot: do not resume it or another roster agent; after diagnosis, spawn a fresh reviewer only if the mission still needs one`
-          : `${mission.id} owner ${entry.name} died (${deathStatus}) — diagnose first: check why it died (the died entry's status/reason, its task state) before reviving anything. Resume with Agent(resume="${entry.agentId}", run_in_background=true, prompt="...") (foreground only when background task tools are unavailable) or reassign the mission only when the cause is transient (lost contact, timeout, OOM); a systematic cause (code or environment defect) is fixed or escalated to the human before any revive`,
-    });
   }
   return warnings.toSorted((a, b) => b.diedAt.localeCompare(a.diedAt));
 }
