@@ -6,7 +6,6 @@ import { IAgentScopeContext } from '#/agent/scopeContext/scopeContext';
 import { IAgentToolExecutorService, type AgentToolExecutionHandler } from '#/agent/toolExecutor/toolExecutor';
 import { IAgentToolResultTruncationService } from '#/agent/toolResultTruncation/toolResultTruncation';
 import { ITowerRateLimitService } from '#/features/tower/towerRateLimit';
-import { mapWithConcurrency, TOWER_GIT_CONCURRENCY } from '#/features/tower/protocol/index';
 import { IAgentTowerService, TOWER_SANDBOX_OP_METADATA, TOWER_WORKER_PROFILE } from '#/features/tower/tower';
 import { MAIN_AGENT_ID } from '#/session/agentLifecycle/agentLifecycle';
 import { ISessionContext } from '#/session/sessionContext/sessionContext';
@@ -29,7 +28,6 @@ import {
 import {
   TowerCompleteInputSchema,
   TowerFindingInputSchema,
-  TowerInboxReadInputSchema,
   TowerInitInputSchema,
   TowerMergeInputSchema,
   TowerMissionInputSchema,
@@ -38,12 +36,10 @@ import {
   TowerReviewInputSchema,
   TowerSendInputSchema,
   TowerSpawnInputSchema,
-  TowerStatusReportInputSchema,
   TowerTeardownInputSchema,
 } from './schemas';
 import { TowerCompleteOp } from './ops/complete';
 import { TowerFindingOp } from './ops/finding';
-import { TowerInboxOp } from './ops/inbox';
 import { TowerInitOp } from './ops/init';
 import { TowerMergeOp } from './ops/merge';
 import { TowerMissionOp } from './ops/mission';
@@ -52,13 +48,11 @@ import { TowerRebaseOp } from './ops/rebase';
 import { TowerReviewOp } from './ops/review';
 import { TowerSendOp } from './ops/send';
 import { TowerSpawnOp } from './ops/spawn';
-import { TowerStatusReportOp } from './ops/statusReport';
 import { TowerTeardownOp } from './ops/teardown';
-import { readTowerStatus } from './ops/statusReader';
+import { readTowerGate, readTowerMissions, readTowerStatus } from './ops/statusReader';
 import {
   callerName,
   newTowerStore,
-  runningTowerAgentIds,
   runTowerTool,
   TOWER_MODE_USER_ENABLED_ONLY,
 } from './ops/support';
@@ -99,8 +93,6 @@ const MAIN_ACTIONS: readonly ActionDefinition[] = [
   { method: 'send', toolName: 'TowerSend', schema: TowerSendInputSchema, create: (ix) => ix.createInstance(TowerSendOp) },
   { method: 'finding', toolName: 'TowerFinding', schema: TowerFindingInputSchema, create: (ix) => ix.createInstance(TowerFindingOp) },
   { method: 'mission', toolName: 'TowerMission', schema: TowerMissionInputSchema, create: (ix) => ix.createInstance(TowerMissionOp) },
-  { method: 'statusReport', toolName: 'TowerStatus', schema: TowerStatusReportInputSchema, create: (ix) => ix.createInstance(TowerStatusReportOp) },
-  { method: 'inbox.read', toolName: 'TowerInbox', schema: TowerInboxReadInputSchema, create: (ix) => ix.createInstance(TowerInboxOp) },
 ];
 
 const WORKER_ACTIONS: readonly ActionDefinition[] = [
@@ -109,8 +101,6 @@ const WORKER_ACTIONS: readonly ActionDefinition[] = [
   { method: 'send', toolName: 'TowerSend', schema: TowerSendInputSchema, create: (ix) => ix.createInstance(TowerSendOp) },
   { method: 'finding', toolName: 'TowerFinding', schema: TowerFindingInputSchema, create: (ix) => ix.createInstance(TowerFindingOp) },
   { method: 'mission', toolName: 'TowerMission', schema: TowerMissionInputSchema, create: (ix) => ix.createInstance(TowerMissionOp) },
-  { method: 'statusReport', toolName: 'TowerStatus', schema: TowerStatusReportInputSchema, create: (ix) => ix.createInstance(TowerStatusReportOp) },
-  { method: 'inbox.read', toolName: 'TowerInbox', schema: TowerInboxReadInputSchema, create: (ix) => ix.createInstance(TowerInboxOp) },
 ];
 
 interface TowerActionOutcome {
@@ -254,40 +244,24 @@ export class TowerExecTool implements ITowerExecTool {
         concurrency: () => this.rateLimit.snapshot(),
       });
     }
-    const store = newTowerStore(this.sessionContext);
-    const state = await store.load();
-    const caller = callerName(this.scopeContext.agentId, store, state);
     if (method === 'missions') {
-      return {
-        base: state.base,
-        mode: state.mode,
-        caller,
-        recoveredAt: state.recoveredAt,
-        missions: state.missions,
-        roster: state.roster,
-      };
+      return readTowerMissions({
+        cwd: this.sessionContext.cwd,
+        agentId: this.scopeContext.agentId,
+      });
     }
     if (method === 'gate') {
       if (this.isWorker) throw new Error('tower.gate is only available to the main agent');
       const options = (input ?? {}) as { readonly mission_id?: string };
-      const activeAgentIds = this.activeAgentIds();
-      const pending = state.missions.filter(
-        (mission) => mission.status !== 'merged' && mission.status !== 'abandoned',
-      );
-      if (options.mission_id !== undefined) {
-        const mission = pending.find((entry) => entry.id === options.mission_id);
-        if (mission === undefined) {
-          throw new Error(`mission "${options.mission_id}" not found or already closed`);
-        }
-        const gate = await store.missionGate(state, mission, { activeAgentIds });
-        return { missionId: mission.id, branch: mission.branch, ...gate };
-      }
-      return mapWithConcurrency(pending, TOWER_GIT_CONCURRENCY, async (mission) => ({
-        missionId: mission.id,
-        branch: mission.branch,
-        ...(await store.missionGate(state, mission, { activeAgentIds })),
-      }));
+      return readTowerGate({
+        cwd: this.sessionContext.cwd,
+        toolExecutor: this.toolExecutor,
+        missionId: options.mission_id,
+      });
     }
+    const store = newTowerStore(this.sessionContext);
+    const state = await store.load();
+    const caller = callerName(this.scopeContext.agentId, store, state);
     if (method === 'inbox.list') {
       const options = (input ?? {}) as {
         readonly limit?: number;
@@ -304,10 +278,6 @@ export class TowerExecTool implements ITowerExecTool {
     }
     const remaining = await store.ackInbox(caller, options.message_ids);
     return { remaining };
-  }
-
-  private activeAgentIds(): ReadonlySet<string> {
-    return runningTowerAgentIds(this.toolExecutor);
   }
 
   private async callActionTool(

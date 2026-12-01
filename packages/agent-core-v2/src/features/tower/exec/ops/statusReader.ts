@@ -1,10 +1,13 @@
+import { userCancellationReason } from '#/_base/utils/abort';
 import { IAgentToolExecutorService } from '#/agent/toolExecutor/toolExecutor';
 import {
   mapWithConcurrency,
   resolveTowerRepoRoot,
   TOWER_GIT_CONCURRENCY,
+  TowerProtocolError,
   TowerStore,
   type TowerMissionGateBlock,
+  type TowerMissionGateResult,
   type TowerReviewBinding,
   type TowerState,
 } from '#/features/tower/protocol/index';
@@ -13,6 +16,7 @@ import { callerName, runningTowerAgentIds } from './support';
 
 const INBOX_COUNT_LIMIT = 1000;
 const RECENT_LOG_LINES = 10;
+const SUMMARY_DEATH_WARNING_LIMIT = 10;
 
 export interface TowerStatusConcurrency {
   readonly budget: number;
@@ -45,18 +49,28 @@ export interface TowerStatusGate {
   readonly reviewBinding?: TowerReviewBinding;
 }
 
+export interface TowerDeathWarning {
+  readonly missionId: string;
+  readonly agentId: string;
+  readonly agentName: string;
+  readonly kind: 'worker' | 'reviewer';
+  readonly diedAt: string;
+  readonly deathStatus?: string;
+  readonly stoppedByUser: boolean;
+  readonly message: string;
+}
+
 export interface InitializedTowerStatus {
   readonly active: boolean;
   readonly initialized: true;
   readonly state: TowerStatusState;
   readonly caller: string;
   readonly gate: readonly TowerStatusGate[];
+  readonly deathWarnings: readonly TowerDeathWarning[];
   readonly inbox: { readonly count: number };
   readonly concurrency: TowerStatusConcurrency;
   readonly recentActivity: readonly string[];
 }
-
-export type ActiveTowerStatus = InitializedTowerStatus & { readonly active: true };
 
 export type TowerStatus =
   | { readonly active: boolean; readonly initialized: false; readonly stateLost: boolean }
@@ -125,10 +139,109 @@ export async function readTowerStatus(input: ReadTowerStatusInput): Promise<Towe
     },
     caller,
     gate,
+    deathWarnings: towerDeathWarnings(state),
     inbox: { count: inbox.length },
     concurrency,
     recentActivity,
   };
+}
+
+export async function readTowerMissions(input: {
+  readonly cwd: string;
+  readonly agentId: string;
+}): Promise<{
+  readonly base: string;
+  readonly mode: TowerState['mode'];
+  readonly caller: string;
+  readonly recoveredAt?: string;
+  readonly missions: TowerState['missions'];
+  readonly roster: TowerState['roster'];
+}> {
+  const store = new TowerStore(resolveTowerRepoRoot(input.cwd));
+  const state = await store.load();
+  return {
+    base: state.base,
+    mode: state.mode,
+    caller: callerName(input.agentId, store, state),
+    recoveredAt: state.recoveredAt,
+    missions: state.missions,
+    roster: state.roster,
+  };
+}
+
+export interface ReadTowerGateInput {
+  readonly cwd: string;
+  readonly toolExecutor: IAgentToolExecutorService;
+  readonly missionId?: string;
+}
+
+type GateEntry = { readonly missionId: string; readonly branch: string } & TowerMissionGateResult;
+
+export async function readTowerGate(input: ReadTowerGateInput): Promise<GateEntry | readonly GateEntry[]> {
+  const store = new TowerStore(resolveTowerRepoRoot(input.cwd));
+  const state = await store.load();
+  const activeAgentIds = runningTowerAgentIds(input.toolExecutor);
+  const pending = state.missions.filter(
+    (mission) => mission.status !== 'merged' && mission.status !== 'abandoned',
+  );
+  if (input.missionId !== undefined) {
+    const mission = pending.find((entry) => entry.id === input.missionId);
+    if (mission === undefined) {
+      throw new TowerProtocolError(`mission "${input.missionId}" not found or already closed`);
+    }
+    return {
+      missionId: mission.id,
+      branch: mission.branch,
+      ...(await store.missionGate(state, mission, { activeAgentIds })),
+    };
+  }
+  return mapWithConcurrency(pending, TOWER_GIT_CONCURRENCY, async (mission) => ({
+    missionId: mission.id,
+    branch: mission.branch,
+    ...(await store.missionGate(state, mission, { activeAgentIds })),
+  }));
+}
+
+export function towerDeathWarnings(state: TowerStatusState): readonly TowerDeathWarning[] {
+  const deadByName = new Map(
+    state.roster.agents.filter((agent) => agent.diedAt !== undefined).map((agent) => [agent.name, agent]),
+  );
+  const warnings: TowerDeathWarning[] = [];
+  for (const mission of state.missions) {
+    if (mission.owner === undefined) continue;
+    if (mission.status === 'merged' || mission.status === 'abandoned') continue;
+    const entry = deadByName.get(mission.owner);
+    if (entry === undefined || entry.diedAt === undefined) continue;
+    const deathStatus = entry.deathStatus ?? 'unknown';
+    const stoppedByUser = entry.deathReason?.trim() === userCancellationReason().message;
+    if (stoppedByUser) {
+      warnings.push({
+        missionId: mission.id,
+        agentId: entry.agentId,
+        agentName: entry.name,
+        kind: entry.kind,
+        diedAt: entry.diedAt,
+        deathStatus: entry.deathStatus,
+        stoppedByUser: true,
+        message: `${mission.id} owner ${entry.name} was stopped by the user (${deathStatus}) — dead by intent: never resume it and do not reassign the mission unless the human asks`,
+      });
+      continue;
+    }
+    warnings.push({
+      missionId: mission.id,
+      agentId: entry.agentId,
+      agentName: entry.name,
+      kind: entry.kind,
+      diedAt: entry.diedAt,
+      deathStatus: entry.deathStatus,
+      stoppedByUser: false,
+      message:
+        entry.kind === 'reviewer'
+          ? `${mission.id} reviewer ${entry.name} died (${deathStatus}) — diagnose first: check the death status/reason and task state. A reviewer is one-shot: do not resume it or another roster agent; after diagnosis, spawn a fresh reviewer only if the mission still needs one`
+          : `${mission.id} owner ${entry.name} died (${deathStatus}) — diagnose first: check why it died (the died entry's status/reason, its task state) before reviving anything. Resume with Agent(resume="${entry.agentId}", run_in_background=true, prompt="...") (foreground only when background task tools are unavailable) or reassign the mission only when the cause is transient (lost contact, timeout, OOM); a systematic cause (code or environment defect) is fixed or escalated to the human before any revive`,
+    });
+  }
+  return warnings.toSorted((a, b) => b.diedAt.localeCompare(a.diedAt));
 }
 
 export async function readTowerStatusSummary(input: ReadTowerStatusInput): Promise<string> {
@@ -141,12 +254,14 @@ export async function readTowerStatusSummary(input: ReadTowerStatusInput): Promi
     }
     return status.active ? 'Tower mode: ON\nTower is not initialized.' : 'Tower mode: OFF';
   }
-  const lines = [
+  return [
     status.active ? 'Tower status — ON' : 'Tower mode: OFF',
     `Base: ${status.state.base} (mode: ${status.state.mode}) · You are: ${status.caller}`,
     ...summaryRecoveredAt(status.state),
     'Missions:',
     ...summaryMissions(status.state),
+    ...summaryAwaitingSpawn(status.state),
+    ...summaryDeathWarnings(status.deathWarnings),
     'Roster:',
     ...summaryRoster(status.state),
     'Review gate:',
@@ -157,8 +272,7 @@ export async function readTowerStatusSummary(input: ReadTowerStatusInput): Promi
     ...(status.recentActivity.length > 0
       ? status.recentActivity.map((line) => `  ${line}`)
       : ['  (empty)']),
-  ];
-  return lines.join('\n');
+  ].join('\n');
 }
 
 function summaryMissions(state: TowerStatusState): string[] {
@@ -186,6 +300,31 @@ function summaryRoster(state: TowerStatusState): string[] {
     const death = agent.diedAt === undefined ? '' : ` · died ${agent.deathStatus ?? 'unknown'}`;
     return `  ${agent.name} (${agent.kind}) — ${assignment} · ${agent.agentId}${death}`;
   });
+}
+
+function summaryAwaitingSpawn(state: TowerStatusState): string[] {
+  const awaiting = state.missions.filter(
+    (mission) => mission.status === 'planned' && mission.owner === undefined,
+  );
+  if (awaiting.length === 0) return [];
+  return [
+    'Awaiting spawn:',
+    ...awaiting.map(
+      (mission) => `  ${mission.id} [${mission.kind}] (${mission.branch}) — planned, no worker yet`,
+    ),
+  ];
+}
+
+function summaryDeathWarnings(warnings: readonly TowerDeathWarning[]): string[] {
+  if (warnings.length === 0) return [];
+  const visible = warnings.slice(0, SUMMARY_DEATH_WARNING_LIMIT);
+  return [
+    `Dead workers (${String(warnings.length)}):`,
+    ...visible.map((warning) => `  ${warning.stoppedByUser ? '🛑' : '⚠️'} ${warning.message}`),
+    ...(warnings.length > visible.length
+      ? [`  (${String(warnings.length - visible.length)} more death warning(s))`]
+      : []),
+  ];
 }
 
 function summaryGate(gate: readonly TowerStatusGate[]): string[] {

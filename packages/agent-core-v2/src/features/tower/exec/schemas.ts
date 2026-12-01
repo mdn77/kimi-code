@@ -143,17 +143,3 @@ export const TowerTeardownInputSchema = z
   .strict();
 export type TowerTeardownInput = z.infer<typeof TowerTeardownInputSchema>;
 
-export const TowerInboxReadInputSchema = z
-  .object({
-    limit: z.number().int().positive().optional(),
-    include_read: z.boolean().optional(),
-  })
-  .strict();
-export type TowerInboxReadInput = z.infer<typeof TowerInboxReadInputSchema>;
-
-export const TowerStatusReportInputSchema = z
-  .object({
-    limit: z.number().int().positive().optional(),
-  })
-  .strict();
-export type TowerStatusReportInput = z.infer<typeof TowerStatusReportInputSchema>;

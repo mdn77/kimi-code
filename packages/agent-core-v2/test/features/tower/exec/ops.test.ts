@@ -40,12 +40,10 @@ import { TowerRebaseOp } from '#/features/tower/exec/ops/rebase';
 import { TowerCompleteOp } from '#/features/tower/exec/ops/complete';
 import { TowerTeardownOp } from '#/features/tower/exec/ops/teardown';
 import { TowerSendOp } from '#/features/tower/exec/ops/send';
-import { TowerInboxOp } from '#/features/tower/exec/ops/inbox';
 import { TowerReviewOp } from '#/features/tower/exec/ops/review';
 import { TowerMissionOp } from '#/features/tower/exec/ops/mission';
-import { TowerStatusReportOp } from '#/features/tower/exec/ops/statusReport';
 import { readTowerStatus, readTowerStatusSummary } from '#/features/tower/exec/ops/statusReader';
-import { TOWER_MODE_USER_ENABLED_ONLY } from '#/features/tower/exec/ops/support';
+import { callerName, TOWER_MODE_USER_ENABLED_ONLY } from '#/features/tower/exec/ops/support';
 
 import { executeTool } from '../../../tools/fixtures/execute-tool';
 import { stubAgentContext } from '../../../agent/agentContext/stubs';
@@ -262,6 +260,21 @@ function readStatusSummary() {
     toolExecutor: statusToolExecutor(),
     concurrency: () => ix.get(ITowerRateLimitService).snapshot(),
   });
+}
+
+async function readInboxAndAck(args: { limit?: number; include_read?: boolean } = {}) {
+  const store = new TowerStore(repo);
+  const state = await store.load();
+  const caller = callerName(currentAgentId, store, state);
+  const items =
+    args.include_read === true
+      ? await store.readInbox(caller, args.limit ?? 20)
+      : await store.readUnreadInbox(caller, args.limit ?? 20);
+  const remaining =
+    items.length === 0
+      ? (await store.readUnreadInbox(caller, 1000)).length
+      : await store.ackInbox(caller, items.map((item) => item.messageId));
+  return { caller, items, remaining };
 }
 
 describe('TowerInitOp', () => {
@@ -624,7 +637,7 @@ describe('TowerTeardownOp', () => {
   });
 });
 
-describe('TowerSendOp + TowerInboxOp', () => {
+describe('TowerSendOp + inbox', () => {
   beforeEach(async () => {
     await initViaTool();
     const store = new TowerStore(repo);
@@ -648,27 +661,29 @@ describe('TowerSendOp + TowerInboxOp', () => {
     await run(ix.createInstance(TowerSendOp), { to: 'all', subject: 'broadcast', body: 'c' });
 
     currentAgentId = 'agent-w1';
-    const w1Inbox = await run(ix.createInstance(TowerInboxOp), {});
-    expect(w1Inbox.isError).toBeFalsy();
-    expect(w1Inbox.output).toContain('2 message(s) for w1');
-    expect(w1Inbox.output).toContain('subject: for w1');
-    expect(w1Inbox.output).toContain('subject: broadcast');
-    expect(w1Inbox.output).not.toContain('subject: for w2');
-    expect(w1Inbox.output).toContain('0 unread message(s) remaining');
+    const w1Inbox = await readInboxAndAck();
+    expect(w1Inbox.caller).toBe('w1');
+    expect(w1Inbox.items).toHaveLength(2);
+    const w1Subjects = w1Inbox.items.map((item) => item.subject);
+    expect(w1Subjects).toContain('for w1');
+    expect(w1Subjects).toContain('broadcast');
+    expect(w1Subjects).not.toContain('for w2');
+    expect(w1Inbox.remaining).toBe(0);
 
     currentAgentId = 'agent-w2';
-    const w2Inbox = await run(ix.createInstance(TowerInboxOp), {});
-    expect(w2Inbox.output).toContain('2 message(s) for w2');
-    expect(w2Inbox.output).toContain('subject: broadcast');
+    const w2Inbox = await readInboxAndAck();
+    expect(w2Inbox.items).toHaveLength(2);
+    expect(w2Inbox.items.map((item) => item.subject)).toContain('broadcast');
 
     currentAgentId = 'agent-w1';
     await run(ix.createInstance(TowerSendOp), { to: 'tower', subject: 'report', body: 'd' });
 
     currentAgentId = 'main';
-    const towerInbox = await run(ix.createInstance(TowerInboxOp), {});
-    expect(towerInbox.output).toContain('4 message(s) for tower');
+    const towerInbox = await readInboxAndAck();
+    expect(towerInbox.items).toHaveLength(4);
+    const towerSubjects = towerInbox.items.map((item) => item.subject);
     for (const subject of ['for w1', 'for w2', 'broadcast', 'report']) {
-      expect(towerInbox.output).toContain(`subject: ${subject}`);
+      expect(towerSubjects).toContain(subject);
     }
   });
 
@@ -690,17 +705,15 @@ describe('TowerSendOp + TowerInboxOp', () => {
     await run(ix.createInstance(TowerSendOp), { to: 'w-stale', subject: 'for stale identity', body: 'b' });
 
     currentAgentId = 'agent-w1';
-    const inbox = await run(ix.createInstance(TowerInboxOp), {});
-    expect(inbox.isError).toBeFalsy();
-    expect(inbox.output).toContain('message(s) for w1');
-    expect(inbox.output).toContain('subject: for current w1');
-    expect(inbox.output).not.toContain('subject: for stale identity');
+    const inbox = await readInboxAndAck();
+    expect(inbox.caller).toBe('w1');
+    expect(inbox.items.map((item) => item.subject)).toEqual(['for current w1']);
 
     const sent = await run(ix.createInstance(TowerSendOp), { to: 'tower', subject: 'report', body: 'c' });
     expect(sent.isError).toBeFalsy();
     currentAgentId = 'main';
-    const towerInbox = await run(ix.createInstance(TowerInboxOp), {});
-    expect(towerInbox.output).toContain('from: w1');
+    const towerInbox = await readInboxAndAck();
+    expect(towerInbox.items.map((item) => item.from)).toContain('w1');
   });
 
   it('maps a TowerProtocolError (unknown recipient) to an isError result', async () => {
@@ -769,10 +782,9 @@ describe('TowerSendOp + TowerInboxOp', () => {
     expect(refused.output).toContain('3 unread inbox message(s) for w3');
     expect(refused.output).toContain('call tower.inbox.list() and tower.inbox.ack()');
 
-    const firstPage = await run(ix.createInstance(TowerInboxOp), { limit: 2 });
-    expect(firstPage.isError).toBeFalsy();
-    expect(firstPage.output).toContain('2 message(s) for w3');
-    expect(firstPage.output).toContain('1 unread message(s) remaining');
+    const firstPage = await readInboxAndAck({ limit: 2 });
+    expect(firstPage.items).toHaveLength(2);
+    expect(firstPage.remaining).toBe(1);
     let entry = (await store.load()).roster.agents.find((agent) => agent.name === 'w3');
     expect(entry?.inboxAckIds).toHaveLength(2);
 
@@ -780,9 +792,9 @@ describe('TowerSendOp + TowerInboxOp', () => {
     expect(stillRefused.isError).toBe(true);
     expect(stillRefused.output).toContain('1 unread inbox message(s) for w3');
 
-    const lastPage = await run(ix.createInstance(TowerInboxOp), { limit: 2 });
-    expect(lastPage.output).toContain('1 message(s) for w3');
-    expect(lastPage.output).toContain('0 unread message(s) remaining');
+    const lastPage = await readInboxAndAck({ limit: 2 });
+    expect(lastPage.items).toHaveLength(1);
+    expect(lastPage.remaining).toBe(0);
     entry = (await store.load()).roster.agents.find((agent) => agent.name === 'w3');
     expect(entry?.inboxAckIds).toHaveLength(3);
     expect(entry?.lastInboxReadAt).toBe('2026-09-20T00:00:00.000Z');
@@ -799,27 +811,28 @@ describe('TowerSendOp + TowerInboxOp', () => {
     }
     currentAgentId = 'agent-w1';
 
-    const firstPage = await run(ix.createInstance(TowerInboxOp), { limit: 2 });
-    expect(firstPage.output).toContain('1 unread message(s) remaining');
-    const history = await run(ix.createInstance(TowerInboxOp), { limit: 2, include_read: true });
-    expect(history.output).toContain('2 message(s) for w1');
-    expect(history.output).toContain('1 unread message(s) remaining');
+    const firstPage = await readInboxAndAck({ limit: 2 });
+    expect(firstPage.remaining).toBe(1);
+    const history = await readInboxAndAck({ limit: 2, include_read: true });
+    expect(history.items).toHaveLength(2);
+    expect(history.remaining).toBe(1);
     expect(
       (await store.load()).roster.agents.find((agent) => agent.name === 'w1')?.inboxAckIds,
     ).toHaveLength(2);
 
-    const lastPage = await run(ix.createInstance(TowerInboxOp), {});
-    expect(lastPage.output).toContain('1 message(s) for w1');
-    expect(lastPage.output).toContain('0 unread message(s) remaining');
+    const lastPage = await readInboxAndAck();
+    expect(lastPage.items).toHaveLength(1);
+    expect(lastPage.remaining).toBe(0);
     const stateFile = join(repo, '.tower/comms/state.json');
     const beforeEmptyPage = await readFile(stateFile, 'utf8');
-    const emptyPage = await run(ix.createInstance(TowerInboxOp), {});
-    expect(emptyPage.output).toContain('0 unread message(s) remaining');
+    const emptyPage = await readInboxAndAck();
+    expect(emptyPage.items).toHaveLength(0);
+    expect(emptyPage.remaining).toBe(0);
     expect(await readFile(stateFile, 'utf8')).toBe(beforeEmptyPage);
 
-    const fullHistory = await run(ix.createInstance(TowerInboxOp), { limit: 3, include_read: true });
-    expect(fullHistory.output).toContain('3 message(s) for w1');
-    expect(fullHistory.output).toContain('0 unread message(s) remaining');
+    const fullHistory = await readInboxAndAck({ limit: 3, include_read: true });
+    expect(fullHistory.items).toHaveLength(3);
+    expect(fullHistory.remaining).toBe(0);
   });
 
   it('steers a message into a running agent loop so it lands at the next step boundary', async () => {
@@ -859,7 +872,7 @@ describe('TowerSendOp + TowerInboxOp', () => {
   });
 });
 
-describe('TowerStatusReportOp', () => {
+describe('tower status', () => {
   it('keeps active independent from the initialized dashboard data', async () => {
     expect(await readStatus()).toEqual({ active: false, initialized: false, stateLost: false });
 
@@ -886,13 +899,12 @@ describe('TowerStatusReportOp', () => {
   it('renders the dashboard including the rate-limiter concurrency section', async () => {
     await initViaTool();
 
-    const result = await run(ix.createInstance(TowerStatusReportOp), {});
+    const summary = await readStatusSummary();
     const status = await readStatus();
 
-    expect(result.isError).toBeFalsy();
-    expect(result.output).toContain('# Tower status — base: main (mode: branch), you are: tower');
-    expect(result.output).toContain('(no missions planned — use TowerPlan)');
-    expect(result.output).toContain('budget: 2 agent(s) · inflight: 0 · spawns open');
+    expect(summary).toContain('Base: main (mode: branch) · You are: tower');
+    expect(summary).toContain('Missions:\n  (none)');
+    expect(summary).toContain('budget: 2 agent(s) · inflight: 0 · spawns open');
     expect(status).toMatchObject({
       active: true,
       initialized: true,
@@ -911,11 +923,8 @@ describe('TowerStatusReportOp', () => {
       missions: [{ title: 'Artifact engine', scope: ['artifacts/**'], kind: 'artifact' }],
     });
 
-    const dashboard = await run(ix.createInstance(TowerStatusReportOp), {});
-    expect(dashboard.output).toContain('| Kind |');
-    expect(dashboard.output).toContain(
-      '| M1 | Artifact engine | feat/artifact-engine | wt-1 | 🟡 planned | — | artifact |',
-    );
+    const status = await readStatus();
+    expect(status.initialized && status.state.missions[0]?.kind).toBe('artifact');
 
     const summary = await readStatusSummary();
     expect(summary).toContain(
@@ -933,16 +942,13 @@ describe('TowerStatusReportOp', () => {
     await initViaTool();
     towerBudget = Number.POSITIVE_INFINITY;
 
-    const dashboard = await run(ix.createInstance(TowerStatusReportOp), {});
     const summary = await readStatusSummary();
 
-    expect(dashboard.output).toContain('budget: unlimited agent(s) · inflight: 0 · spawns open');
     expect(summary).toContain('Concurrency: budget: unlimited agent(s) · inflight: 0 · spawns open');
-    expect(dashboard.output).not.toContain('Infinity agent(s)');
     expect(summary).not.toContain('Infinity agent(s)');
   });
 
-  it('keeps the Markdown dashboard available to tower workers', async () => {
+  it('keeps structured status available to tower workers when tower mode is inactive', async () => {
     await initViaTool();
     await new TowerStore(repo).registerAgent({
       name: 'w1',
@@ -953,11 +959,13 @@ describe('TowerStatusReportOp', () => {
     towerActive = false;
     currentAgentId = 'agent-w1';
 
-    const result = await run(ix.createInstance(TowerStatusReportOp), {});
-
-    expect(result.isError).toBeFalsy();
-    expect(result.output).toContain('# Tower status — base: main (mode: branch)');
-    expect(result.output).not.toContain('# Tower status — OFF');
+    const status = await readStatus();
+    expect(status).toMatchObject({
+      active: false,
+      initialized: true,
+      caller: 'w1',
+      state: { base: 'main', mode: 'branch' },
+    });
   });
 
   it('marks dead roster agents and warns about the missions they own', async () => {
@@ -976,18 +984,28 @@ describe('TowerStatusReportOp', () => {
     await store.updateMission('tower', 'M1', { status: 'active', owner: 'w1' }, { silent: true });
     await store.markAgentDied('agent-w1', 'failed', 'provider blew up');
 
-    const result = await run(ix.createInstance(TowerStatusReportOp), {});
-
-    expect(result.isError).toBeFalsy();
-    expect(result.output).toContain('w1 (worker) — agent agent-w1, mission M1');
-    expect(result.output).toContain('💀 failed');
-    expect(result.output).toContain('## Dead workers');
-    expect(result.output).toContain('M1 owner w1 died (failed)');
-    expect(result.output).toContain('diagnose first: check why it died');
-    expect(result.output).toContain('lost contact, timeout, OOM');
-    expect(result.output).toMatch(
-      /died \(failed\) — diagnose first[\s\S]*Agent\(resume="agent-w1", run_in_background=true/,
-    );
+    const status = await readStatus();
+    if (!status.initialized) throw new Error('expected initialized status');
+    expect(status.state.roster.agents[0]).toMatchObject({
+      name: 'w1',
+      agentId: 'agent-w1',
+      missionId: 'M1',
+      deathStatus: 'failed',
+    });
+    expect(status.deathWarnings).toHaveLength(1);
+    const warning = status.deathWarnings[0]!;
+    expect(warning).toMatchObject({
+      missionId: 'M1',
+      agentId: 'agent-w1',
+      agentName: 'w1',
+      deathStatus: 'failed',
+      stoppedByUser: false,
+    });
+    expect(warning.message).toContain('M1 owner w1 died (failed)');
+    expect(warning.message).toContain('diagnose first: check why it died');
+    expect(warning.message).toContain('lost contact, timeout, OOM');
+    expect(warning.message).toContain('Agent(resume="agent-w1", run_in_background=true');
+    expect(await readStatusSummary()).toContain('Dead workers (1):');
   });
 
   it('orders death warnings by death time before applying the detail limit', async () => {
@@ -1021,13 +1039,16 @@ describe('TowerStatusReportOp', () => {
     };
     await writeFile(stateFile, `${JSON.stringify(state, null, 2)}\n`);
 
-    const result = await run(ix.createInstance(TowerStatusReportOp), {});
+    const status = await readStatus();
+    if (!status.initialized) throw new Error('expected initialized status');
+    expect(status.deathWarnings).toHaveLength(21);
+    expect(status.deathWarnings[0]!.missionId).toBe('M1');
+    expect(status.deathWarnings[20]!.missionId).toBe('M21');
 
-    expect(result.isError).toBeFalsy();
-    expect(result.output).toContain('Showing 20 of 21 death warning(s), newest death first.');
-    expect(result.output).toContain('M1 owner w-m1 died');
-    expect(result.output).not.toContain('M21 owner w-m21 died');
-    expect(result.output).toContain('1 earlier death warnings omitted');
+    const summary = await readStatusSummary();
+    expect(summary).toContain('Dead workers (21):');
+    expect(summary).toContain('M1 owner w-m1 died');
+    expect(summary).toContain('(11 more death warning(s))');
   });
 
   it('advises fixing or escalating a systematic death cause before any revive', async () => {
@@ -1046,12 +1067,12 @@ describe('TowerStatusReportOp', () => {
     await store.updateMission('tower', 'M1', { status: 'active', owner: 'w1' }, { silent: true });
     await store.markAgentDied('agent-w1', 'failed', 'TS2304: Cannot find name');
 
-    const result = await run(ix.createInstance(TowerStatusReportOp), {});
-
-    expect(result.isError).toBeFalsy();
-    expect(result.output).toContain('M1 owner w1 died (failed)');
-    expect(result.output).toContain('systematic cause');
-    expect(result.output).toContain('fixed or escalated to the human before any revive');
+    const status = await readStatus();
+    if (!status.initialized) throw new Error('expected initialized status');
+    const [warning] = status.deathWarnings;
+    expect(warning?.message).toContain('M1 owner w1 died (failed)');
+    expect(warning?.message).toContain('systematic cause');
+    expect(warning?.message).toContain('fixed or escalated to the human before any revive');
   });
 
   it('shows a user-stopped roster agent without the recovery hint', async () => {
@@ -1070,16 +1091,16 @@ describe('TowerStatusReportOp', () => {
     await store.updateMission('tower', 'M1', { status: 'active', owner: 'w1' }, { silent: true });
     await store.markAgentDied('agent-w1', 'killed', userCancellationReason().message);
 
-    const result = await run(ix.createInstance(TowerStatusReportOp), {});
-
-    expect(result.isError).toBeFalsy();
-    expect(result.output).toContain('w1 (worker) — agent agent-w1, mission M1');
-    expect(result.output).toContain('💀 killed');
-    expect(result.output).toContain('## Dead workers');
-    expect(result.output).toContain('M1 owner w1 was stopped by the user (killed)');
-    expect(result.output).toContain('dead by intent');
-    expect(result.output).not.toContain('diagnose first');
-    expect(result.output).not.toContain('Agent(resume=');
+    const status = await readStatus();
+    if (!status.initialized) throw new Error('expected initialized status');
+    expect(status.state.roster.agents[0]).toMatchObject({ name: 'w1', deathStatus: 'killed' });
+    const [warning] = status.deathWarnings;
+    expect(warning?.stoppedByUser).toBe(true);
+    expect(warning?.message).toContain('M1 owner w1 was stopped by the user (killed)');
+    expect(warning?.message).toContain('dead by intent');
+    expect(warning?.message).not.toContain('diagnose first');
+    expect(warning?.message).not.toContain('Agent(resume=');
+    expect(await readStatusSummary()).toContain('🛑 M1 owner w1 was stopped by the user');
   });
 
   it('flags planned missions without a spawned worker in an Awaiting spawn section', async () => {
@@ -1093,17 +1114,14 @@ describe('TowerStatusReportOp', () => {
     const store = new TowerStore(repo);
     await store.updateMission('tower', 'M2', { status: 'active', owner: 'w-ui' }, { silent: true });
 
-    const result = await run(ix.createInstance(TowerStatusReportOp), {});
-
-    expect(result.isError).toBeFalsy();
-    expect(result.output).toContain('## Awaiting spawn');
-    expect(result.output).toContain('M1 [build] (feat/build-engine) — planned but no worker spawned yet');
-    expect(result.output).toContain('tower.spawn({ kind: "worker", mission_id: "M1"');
-    expect(result.output).not.toContain('M2 [build] (feat/build-ui) — planned but no worker spawned yet');
+    const summary = await readStatusSummary();
+    expect(summary).toContain('Awaiting spawn:');
+    expect(summary).toContain('M1 [build] (feat/build-engine) — planned, no worker yet');
+    expect(summary).not.toContain('M2 [build] (feat/build-ui) — planned, no worker yet');
 
     await store.updateMission('tower', 'M1', { status: 'active', owner: 'w-engine' }, { silent: true });
-    const settled = await run(ix.createInstance(TowerStatusReportOp), {});
-    expect(settled.output).not.toContain('## Awaiting spawn');
+    const settled = await readStatusSummary();
+    expect(settled).not.toContain('Awaiting spawn:');
   });
 
   it('uses the merge evaluator for clean-rebase waivers and marks worker runtime unknown off-main', async () => {
@@ -1145,23 +1163,21 @@ describe('TowerStatusReportOp', () => {
     await commitFile(repo, 'docs/readme.md', 'docs\n', 'base moves on');
     await store.rebaseMission('tower', mission.id, { activeAgentIds: new Set() });
 
-    const mainStatus = await run(ix.createInstance(TowerStatusReportOp), {});
-
-    expect(mainStatus.isError).toBeFalsy();
-    expect(mainStatus.output).toContain('READY reasons=none');
-    expect(mainStatus.output).toContain('binding=clean-rebase-waived');
+    const mainStatus = await readStatus();
+    if (!mainStatus.initialized) throw new Error('expected initialized status');
+    expect(mainStatus.gate[0]).toMatchObject({ ready: true, blocks: [], reviewBinding: 'clean-rebase-waived' });
 
     liveAgentTaskIds.push('agent-w1');
-    const busyStatus = await run(ix.createInstance(TowerStatusReportOp), {});
-    expect(busyStatus.output).toContain('BLOCKED reasons=worker-busy');
+    const busyStatus = await readStatus();
+    if (!busyStatus.initialized) throw new Error('expected initialized status');
+    expect(busyStatus.gate[0]?.blocks.map((block) => block.reason)).toEqual(['worker-busy']);
     liveAgentTaskIds.length = 0;
 
     currentAgentId = 'agent-w1';
-    const workerStatus = await run(ix.createInstance(TowerStatusReportOp), {});
-    expect(workerStatus.isError).toBeFalsy();
-    expect(workerStatus.output).toContain('BLOCKED reasons=worker-unknown');
-    expect(workerStatus.output).toContain('unknown is not idle');
-    expect(workerStatus.output).not.toContain('READY reasons=none');
+    const workerStatus = await readStatus();
+    if (!workerStatus.initialized) throw new Error('expected initialized status');
+    expect(workerStatus.gate[0]?.blocks.map((block) => block.reason)).toEqual(['worker-unknown']);
+    expect(workerStatus.gate[0]?.blocks[0]?.message).toContain('unknown is not idle');
   });
 
   it('ignores terminal agent handlers in the merge gate, tower.merge, and teardown live-agent protection', async () => {
@@ -1204,8 +1220,9 @@ describe('TowerStatusReportOp', () => {
     liveAgentTaskIds.push('agent-w1', 'agent-r1');
     for (const status of ['running', 'stopping'] as const) {
       liveAgentTaskStatuses.set('agent-w1', status);
-      const busyStatus = await run(ix.createInstance(TowerStatusReportOp), {});
-      expect(busyStatus.output).toContain('BLOCKED reasons=worker-busy');
+      const busyStatus = await readStatus();
+      if (!busyStatus.initialized) throw new Error('expected initialized status');
+      expect(busyStatus.gate[0]?.blocks.map((block) => block.reason)).toEqual(['worker-busy']);
       const refused = await run(ix.createInstance(TowerMergeOp), { branch: mission.branch });
       expect(refused.isError).toBe(true);
       expect(refused.output).toContain('mid-turn');
@@ -1216,9 +1233,9 @@ describe('TowerStatusReportOp', () => {
     for (const status of ['success', 'failed', 'aborted'] as const) {
       liveAgentTaskStatuses.set('agent-w1', status);
       liveAgentTaskStatuses.set('agent-r1', status);
-      const readyStatus = await run(ix.createInstance(TowerStatusReportOp), {});
-      expect(readyStatus.output).toContain('READY reasons=none');
-      expect(readyStatus.output).not.toContain('BLOCKED reasons=worker-busy');
+      const readyStatus = await readStatus();
+      if (!readyStatus.initialized) throw new Error('expected initialized status');
+      expect(readyStatus.gate[0]).toMatchObject({ ready: true, blocks: [] });
     }
 
     const merged = await run(ix.createInstance(TowerMergeOp), { branch: mission.branch });
@@ -1271,7 +1288,7 @@ describe('TowerStatusReportOp', () => {
     }
   });
 
-  it('limits detail lists to the newest entries without changing the summary', async () => {
+  it('returns structured list data in mission order for the caller to slice, while summary keeps every entry', async () => {
     await initViaTool();
     const store = new TowerStore(repo);
     const missions = await store.plan(
@@ -1296,65 +1313,22 @@ describe('TowerStatusReportOp', () => {
       });
     }
 
-    const result = await run(ix.createInstance(TowerStatusReportOp), {});
-
-    expect(result.isError).toBeFalsy();
-    expect(result.output).toContain('Showing 20 of 22 mission(s), newest first.');
-    expect(result.output).toContain('Status totals: 22 planned.');
-    expect(result.output).toContain(
-      'Showing 20 of 22 agent(s) (11 workers, 11 reviewers), newest spawned first.',
+    const status = await readStatus();
+    if (!status.initialized) throw new Error('expected initialized status');
+    expect(status.state.missions.map((mission) => mission.id)).toEqual(
+      missions.map((mission) => mission.id),
     );
-    expect(result.output).toContain('Showing 20 of 22 open mission(s), newest first.');
-    expect(result.output).toContain('Showing 20 of 22 planned mission(s), newest first.');
-    expect(result.output).toContain('2 earlier missions omitted');
-    expect(result.output).toContain('2 earlier roster entries omitted');
-    expect(result.output).toContain('2 earlier review gate entries omitted');
-    expect(result.output).toContain('2 earlier awaiting-spawn missions omitted');
-    if (typeof result.output !== 'string') throw new Error('expected text status output');
-    const output = result.output;
-    const lines = output.split('\n');
-    const missionRows = lines.filter((line) => line.startsWith('| M'));
-    const rosterRows = lines.filter(
-      (line) => line.startsWith('- worker-') || line.startsWith('- reviewer-'),
+    expect(status.state.roster.agents).toHaveLength(22);
+    expect(status.gate.map((entry) => entry.missionId)).toEqual(
+      missions.map((mission) => mission.id),
     );
-    const gateRows = lines.filter((line) => line.startsWith('- feat/mission-'));
-    const awaitingRows = lines.filter((line) => line.startsWith('- M'));
-    expect(missionRows).toHaveLength(20);
-    expect(missionRows[0]).toContain('| M22 |');
-    expect(missionRows[19]).toContain('| M3 |');
-    expect(rosterRows).toHaveLength(20);
-    expect(rosterRows[0]).toContain('- reviewer-22 (reviewer)');
-    expect(rosterRows[19]).toContain('- worker-03 (worker)');
-    expect(gateRows).toHaveLength(20);
-    expect(gateRows[0]).toContain('(M22):');
-    expect(gateRows[19]).toContain('(M3):');
-    expect(awaitingRows).toHaveLength(20);
-    expect(awaitingRows[0]).toContain('- M22 ');
-    expect(awaitingRows[19]).toContain('- M3 ');
-
-    const expanded = await run(ix.createInstance(TowerStatusReportOp), { limit: 22 });
-    if (typeof expanded.output !== 'string') throw new Error('expected text status output');
-    const expandedOutput = expanded.output;
-    const expandedLines = expandedOutput.split('\n');
-    expect(expandedLines.filter((line) => line.startsWith('| M'))).toHaveLength(22);
-    expect(
-      expandedLines.filter(
-        (line) => line.startsWith('- worker-') || line.startsWith('- reviewer-'),
-      ),
-    ).toHaveLength(22);
-    expect(expandedLines.filter((line) => line.startsWith('- feat/mission-'))).toHaveLength(22);
-    expect(expandedLines.filter((line) => line.startsWith('- M'))).toHaveLength(22);
-    expect(expandedOutput).toContain('| M1 |');
-    expect(expandedOutput).toContain('- worker-01 (worker)');
-    expect(expandedOutput).not.toContain('earlier missions omitted');
-    expect(expandedOutput).not.toContain('earlier roster entries omitted');
 
     const summary = await readStatusSummary();
     expect(
       summary.split('\n').filter((line) => /^ {2}M\d+ Mission \d+ — planned · owner /.test(line)),
     ).toHaveLength(22);
     expect(summary).toContain('worker-01 (worker)');
-    expect(summary).not.toContain('Showing 20 of 22');
+    expect(summary).toContain('Awaiting spawn:');
   });
 });
 
@@ -2152,26 +2126,19 @@ describe('tower state loss degradation', () => {
     await rm(join(repo, '.tower/comms'), { recursive: true, force: true });
   }
 
-  it('TowerStatus returns a state-lost report instead of hard-failing, and keeps not-initialized for a fresh repo', async () => {
+  it('reports state loss through tower.status and the summary without hard-failing, and keeps not-initialized for a fresh repo', async () => {
     towerActive = true;
-    const fresh = await run(ix.createInstance(TowerStatusReportOp), {});
-    expect(fresh.isError).toBe(true);
-    expect(fresh.output).toContain('tower is not initialized in this repository');
     expect(await readStatus()).toEqual({ active: true, initialized: false, stateLost: false });
 
     await initViaTool();
     await destroyComms();
 
     expect(await readStatus()).toEqual({ active: true, initialized: false, stateLost: true });
-    const result = await run(ix.createInstance(TowerStatusReportOp), {});
-    expect(result.isError).toBeFalsy();
-    expect(result.output).toContain('# Tower status — STATE LOST');
-    expect(result.output).toContain('Report this history loss to the user');
-    expect(result.output).toContain('tower.merge and tower.rebase refuse');
 
     const summary = await readStatusSummary();
     expect(summary).toContain('Tower mode: ON');
     expect(summary).toContain('Tower state was lost');
+    expect(summary).toContain('Report this history loss to the user');
   });
 
   it('TowerSend recovers a minimal state stamped recoveredAt and delivers normally', async () => {
@@ -2219,9 +2186,9 @@ describe('tower state loss degradation', () => {
     ]);
 
     currentAgentId = 'main';
-    const inbox = await run(ix.createInstance(TowerInboxOp), {});
-    expect(inbox.output).toContain('subject: accident report');
-    expect(inbox.output).toContain('from: agent-w1');
+    const inbox = await readInboxAndAck();
+    expect(inbox.items.map((item) => item.subject)).toContain('accident report');
+    expect(inbox.items.map((item) => item.from)).toContain('agent-w1');
   });
 
   it('TowerComplete degrades explicitly: the report reaches the tower and no mission is marked completed', async () => {
@@ -2246,8 +2213,8 @@ describe('tower state loss degradation', () => {
     expect((await store.load()).missions).toEqual([]);
 
     currentAgentId = 'main';
-    const inbox = await run(ix.createInstance(TowerInboxOp), {});
-    expect(inbox.output).toContain('done: implemented engine');
+    const inbox = await readInboxAndAck();
+    expect(inbox.items.map((item) => item.body)).toContain('done: implemented engine');
 
     currentAgentId = 'agent-w1';
     const retry = await run(ix.createInstance(TowerCompleteOp), { report: 'done: implemented engine' });
@@ -2259,10 +2226,9 @@ describe('tower state loss degradation', () => {
     await destroyComms();
     await run(ix.createInstance(TowerSendOp), { to: 'all', subject: 'trigger recovery', body: 'x' });
 
-    const result = await run(ix.createInstance(TowerStatusReportOp), {});
-    expect(result.isError).toBeFalsy();
-    expect(result.output).toContain('## ⚠️ State recovered after a loss');
-    expect(result.output).toContain('Report the history loss to the user');
+    const status = await readStatus();
+    if (!status.initialized) throw new Error('expected initialized status');
+    expect(status.state.recoveredAt).toBeTruthy();
 
     const summary = await readStatusSummary();
     expect(summary).toContain('⚠️ State recovered at');

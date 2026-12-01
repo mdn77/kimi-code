@@ -11,9 +11,9 @@ Run a JavaScript orchestration script in the Tower sandbox (main agent, Tower mo
 
 ## Read API (structured data, no inbox-ack side effects)
 
-- `await tower.status()` → `{ initialized: boolean, stateLost?: boolean, active: boolean, state: { base, mode, missions, roster, recoveredAt? }, caller: string, gate, inbox: { count: number }, concurrency, recentActivity: string[] }`.
+- `await tower.status()` → `{ initialized: boolean, stateLost?: boolean, active: boolean, state: { base, mode, missions, roster, recoveredAt? }, caller: string, gate, deathWarnings: ReadonlyArray<{ missionId, agentId, agentName, kind, diedAt, deathStatus?, stoppedByUser: boolean, message: string }>, inbox: { count: number }, concurrency, recentActivity: string[] }`.
 - `await tower.missions()` → `{ base, mode, caller, recoveredAt?, missions, roster }`.
-- `await tower.gate(options?: { mission_id?: string })` → one gate or all open-mission gates: `{ missionId, branch, ready: boolean, noop: boolean, blocks: Array<{ reason: string, message: string }>, selectedReview?, reviewBinding? }`.
+- `await tower.gate(options?: { mission_id?: string })` → one gate or all open-mission gates (main agent only): `{ missionId, branch, ready: boolean, noop: boolean, blocks: Array<{ reason: string, message: string }>, selectedReview?, reviewBinding? }`.
 - `await tower.inbox.list(options?: { limit?: number, include_read?: boolean })` → `Array<{ messageId, file, from, to, subject, body, sentAt, scope?, action? }>`. Peeks WITHOUT marking read.
 - `await tower.inbox.ack(input: { message_ids: string[] })` → `{ remaining: number }`. Marks handled message IDs read.
 
@@ -49,5 +49,3 @@ Run a JavaScript orchestration script in the Tower sandbox (main agent, Tower mo
 - `tower.send(input: { to: string, subject: string, body: string, scope?: string, action?: string, consent_ref?: string })` — `to` is a roster agent name, `"tower"`, or `"all"`.
 - `tower.finding(input: { type: "bug" | "improve" | "vuln" | "idea", title: string, severity?: "low" | "medium" | "high" | "critical", summary: string, location?: string, details: string, suggested_fix: string })` — `suggested_fix` is required.
 - `tower.teardown(input?: { force?: boolean, exclude?: string[], dry_run?: boolean })` — removes worktrees after every mission is merged/abandoned; `exclude` keeps named worktree directories; keeps branches and `.tower/comms/`; tower mode stays on.
-- `tower.statusReport(input?: { limit?: number })` — full human-readable status report including death warnings, capping each detail list at `limit` (default 20).
-- `tower.inbox.read(input?: { limit?: number, include_read?: boolean })` — read messages as formatted text AND acknowledge the returned messages.

@@ -8,7 +8,7 @@ Run a JavaScript script in the Tower worker sandbox. This is the ONLY tower prot
 
 ## Read API (no inbox-ack side effects)
 
-- `await tower.status()` → `{ initialized: boolean, stateLost?: boolean, active: boolean, state: { base, mode, missions, roster, recoveredAt? }, caller: string, gate, inbox: { count: number }, concurrency, recentActivity: string[] }`.
+- `await tower.status()` → `{ initialized: boolean, stateLost?: boolean, active: boolean, state: { base, mode, missions, roster, recoveredAt? }, caller: string, gate, deathWarnings: ReadonlyArray<{ missionId, agentId, agentName, kind, diedAt, deathStatus?, stoppedByUser: boolean, message: string }>, inbox: { count: number }, concurrency, recentActivity: string[] }`.
 - `await tower.missions()` → `{ base, mode, caller, recoveredAt?, missions, roster }`.
 - `await tower.inbox.list(options?: { limit?: number, include_read?: boolean })` → unread messages (or history) WITHOUT marking read: `Array<{ messageId, file, from, to, subject, body, sentAt, scope?, action? }>`.
 - `await tower.inbox.ack(input: { message_ids: string[] })` → `{ remaining: number }`. Marks handled messages read.
@@ -26,5 +26,3 @@ Run a JavaScript script in the Tower worker sandbox. This is the ONLY tower prot
   - `checks`: verified checklist items as `string[]` (rendered as `- [x] ...`).
   - `decision`: Markdown body of the `## Decision` section (string).
 - `tower.complete(input: { report: string, key_artifacts?: string[] })` — workers only; `report` must be non-empty; refuses while unread inbox messages remain. `key_artifacts` (committed repo-relative file paths) is required for artifact missions.
-- `tower.statusReport(input?: { limit?: number })` — human-readable status report (each detail list capped at `limit`, default 20).
-- `tower.inbox.read(input?: { limit?: number, include_read?: boolean })` — read messages as formatted text AND acknowledge the returned messages.
