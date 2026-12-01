@@ -764,4 +764,18 @@ describe('foldWireRecords turn endings', () => {
       },
     ]);
   });
+
+  it('keeps step-setup user reminders before the assistant reply when step.begin precedes them', () => {
+    const folded = fold([
+      appendMessage(userMessage('hi', { kind: 'user' }), 1),
+      loopEvent({ type: 'step.begin', uuid: 's1' }, 2),
+      appendMessage(userMessage('<reminder>', { kind: 'injection', variant: 'system' }), 3),
+      loopEvent({ type: 'content.part', stepUuid: 's1', part: { type: 'text', text: 'reply' } }, 4),
+      loopEvent({ type: 'step.end', uuid: 's1' }, 5),
+    ]);
+    const messages = messageRecords(folded.replay).map((record) => record.message);
+    expect(messages.map((message) => message.role)).toEqual(['user', 'user', 'assistant']);
+    expect(messages[1]).toMatchObject({ content: [{ type: 'text', text: '<reminder>' }] });
+    expect(messages[2]).toMatchObject({ content: [{ type: 'text', text: 'reply' }] });
+  });
 });

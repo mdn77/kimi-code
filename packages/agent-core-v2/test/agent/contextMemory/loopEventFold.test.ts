@@ -608,4 +608,27 @@ describe('loop-event fold parity', () => {
     }
     expect(actual.map((message) => message.role)).toEqual(['assistant', 'tool', 'user']);
   });
+
+  it('places step-setup user reminders before the assistant reply when step.begin precedes them', () => {
+    const prompt: ContextMessage = { role: 'user', content: [{ type: 'text', text: 'hi' }] };
+    const reminder: ContextMessage = { role: 'user', content: [{ type: 'text', text: '<reminder>' }] };
+    for (const mutable of [false, true]) {
+      let state = foldAppendMessage([], prompt, mutable);
+      state = foldLoopEvent(state, { type: 'step.begin', uuid: 's1' }, mutable);
+      state = foldAppendMessage(state, reminder, mutable);
+      for (const event of [
+        { type: 'content.part', stepUuid: 's1', part: { type: 'text', text: 'reply' } },
+        { type: 'step.end', uuid: 's1' },
+      ] as const) {
+        state = foldLoopEvent(state, event, mutable);
+      }
+      expect(comparable(state)).toEqual(
+        comparable([
+          prompt,
+          reminder,
+          { role: 'assistant', content: [{ type: 'text', text: 'reply' }], toolCalls: [] },
+        ]),
+      );
+    }
+  });
 });

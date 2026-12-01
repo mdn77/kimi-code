@@ -287,7 +287,27 @@ class WireReplayFoldState {
       this.deferred.push({ kind: 'message', message, turnId });
       return;
     }
-    this.pushHistoryEntry(message, time, turnId);
+    const emptyOpenStep = message.role === 'tool'
+      ? undefined
+      : [...this.openSteps.values()].find(
+          (step) => step.role === 'assistant' && step.content.length === 0 && step.toolCalls.length === 0,
+        );
+    const historyIndex = emptyOpenStep === undefined ? -1 : this.history.indexOf(emptyOpenStep);
+    if (historyIndex === -1) {
+      this.pushHistoryEntry(message, time, turnId);
+      return;
+    }
+    this.history.splice(historyIndex, 0, message);
+    const record: AgentReplayRecord = {
+      time,
+      ...(message.role === 'user' && turnId !== undefined
+        ? { type: 'message', message, turnId }
+        : { type: 'message', message }),
+    };
+    const replayIndex = this.replay.findIndex(
+      (entry) => entry.type === 'message' && entry.message === emptyOpenStep,
+    );
+    this.replay.splice(replayIndex === -1 ? this.replay.length : replayIndex, 0, record);
   }
 
   private appendTurnEnded(record: WireRecord, time: number): void {

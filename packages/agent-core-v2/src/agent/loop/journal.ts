@@ -463,39 +463,22 @@ export class LoopJournal implements IDisposable {
         };
         this.writeTurnPrompt();
         return;
-      case 'step.started':
+      case 'step.started': {
         this.writeTurnPrompt();
-        this.steps.set(stepKey(event.turnId, event.step), {
+        const step: StepJournal = {
           uuid: event.stepId,
           streamedBlocks: new Map(),
           started: false,
-        });
+        };
+        this.steps.set(stepKey(event.turnId, event.step), step);
+        this.ensureStepStarted(event.turnId, event.step, step);
         this.requestingStep = { turnId: event.turnId, step: event.step };
-        return;
-      case 'llm.started': {
-        const requesting = this.requestingStep;
-        if (requesting === undefined) return;
-        const step = this.steps.get(stepKey(requesting.turnId, requesting.step));
-        if (step !== undefined) this.ensureStepStarted(requesting.turnId, requesting.step, step);
         return;
       }
       case 'llm.retry': {
         const requesting = this.requestingStep;
         if (requesting === undefined) return;
-        const key = stepKey(requesting.turnId, requesting.step);
-        const step = this.steps.get(key);
-        if (step !== undefined) {
-          this.writeLoopEvent({
-            type: 'step.end',
-            uuid: step.uuid,
-            turnId: String(requesting.turnId),
-            step: requesting.step,
-            finishReason: 'error',
-            usage: step.assistant?.attributes?.usage,
-            messageId: step.assistant?.attributes?.messageId,
-          });
-          this.steps.delete(key);
-        }
+        this.steps.get(stepKey(requesting.turnId, requesting.step))?.streamedBlocks.clear();
         return;
       }
       case 'llm.requested': {

@@ -431,11 +431,30 @@ function createFoldSink(initial: readonly ContextMessage[], initialMutable: bool
       }
     },
     pushMessage: (message) => {
-      if (mutable) {
-        (current as ContextMessage[]).push(message);
-      } else {
-        current = Object.freeze([...current, freeze(message, true)]);
+      const open = openIndex === -1 ? undefined : current[openIndex]!;
+      const beforeOpen =
+        message.role !== 'tool' &&
+        open?.role === 'assistant' &&
+        open.content.length === 0 &&
+        open.toolCalls.length === 0;
+      if (!beforeOpen) {
+        if (mutable) {
+          (current as ContextMessage[]).push(message);
+        } else {
+          current = Object.freeze([...current, freeze(message, true)]);
+        }
+        return;
       }
+      if (mutable) {
+        (current as ContextMessage[]).splice(openIndex, 0, message);
+      } else {
+        current = Object.freeze([
+          ...current.slice(0, openIndex),
+          freeze(message, true),
+          ...current.slice(openIndex),
+        ]);
+      }
+      openIndex += 1;
     },
   };
 }

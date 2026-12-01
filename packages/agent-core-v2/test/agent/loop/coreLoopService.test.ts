@@ -1688,7 +1688,7 @@ testkitTest(
 );
 
 testkitTest(
-  'unifies step.started stepId across projection and first wire attempt while keeping retry attempt isolation',
+  'unifies step.started stepId across projection and a single durable step pair across retries',
   async ({ agent, model }) => {
     const bus = agent.get(IEventBus);
     const coreSteps: Array<Extract<LoopEmitted, { type: 'step.started' }>> = [];
@@ -1732,17 +1732,10 @@ testkitTest(
     const ends = loopEvents.filter((event) => event.type === 'step.end');
     const parts = loopEvents.filter((event) => event.type === 'content.part');
 
-    expect(begins).toHaveLength(3);
-    expect(begins[0]!.uuid).toBe(stepId);
-    expect(begins[1]!.uuid).not.toBe(stepId);
-    expect(begins[2]!.uuid).not.toBe(stepId);
-    expect(new Set(begins.map((event) => event.uuid)).size).toBe(3);
-    expect(ends).toMatchObject([
-      { uuid: stepId, finishReason: 'error' },
-      { uuid: begins[1]!.uuid, finishReason: 'error' },
-      { uuid: begins[2]!.uuid, finishReason: 'end_turn' },
-    ]);
-    expect(parts).toMatchObject([{ stepUuid: begins[2]!.uuid }]);
+    expect(begins).toMatchObject([{ uuid: stepId, turnId: '0', step: 1 }]);
+    expect(ends).toMatchObject([{ uuid: stepId, finishReason: 'end_turn' }]);
+    expect(parts).toMatchObject([{ stepUuid: stepId }]);
+    expect(parts.every((part) => part.type !== 'content.part' || part.part.type !== 'text' || part.part.text !== 'partial-429')).toBe(true);
   },
 );
 testkitTest(
