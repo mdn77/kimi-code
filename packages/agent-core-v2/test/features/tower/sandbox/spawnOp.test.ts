@@ -81,6 +81,7 @@ describe('TowerSpawnOp', () => {
   let acquire: Mock<() => typeof gate>;
   let release: Mock<() => void>;
   let createAgent: Mock<IAgentLifecycleService['create']>;
+  let removeAgent: Mock<IAgentLifecycleService['remove']>;
   let runAgent: Mock<ISessionSubagentService['run']>;
   let executor: HandlerToolExecutor<LegacyToolAgentContext>;
   let lastHandler: AgentToolExecutionHandler | undefined;
@@ -129,6 +130,7 @@ describe('TowerSpawnOp', () => {
       cancel: () => false,
     };
     createAgent = vi.fn(async () => stubAgentContext('agent-7', 1));
+    removeAgent = vi.fn(async () => {});
     runAgent = vi.fn(
       async (agent: AgentContext) =>
         ({
@@ -198,6 +200,7 @@ describe('TowerSpawnOp', () => {
         return undefined;
       },
       create: createAgent,
+      remove: removeAgent,
     } as unknown as IAgentLifecycleService);
     ix.stub(ISessionSubagentService, { run: runAgent } as unknown as ISessionSubagentService);
     ix.stub(IAgentLoopService, {
@@ -350,11 +353,12 @@ describe('TowerSpawnOp', () => {
     },
   );
 
-  it('records the death of a worker whose task settled before roster registration finished', async () => {
+  it('records the death of a worker whose task settles right after its turn starts', async () => {
     const running = execute(WORKER_ARGS);
     completion.reject(new Error('provider blew up'));
 
     const result = await running;
+    await lastHandler!.wait();
 
     expect(result.isError).toBeFalsy();
     const state = await store.load();
@@ -403,16 +407,19 @@ describe('TowerSpawnOp', () => {
     expect(state.roster.agents).toHaveLength(0);
   });
 
-  it('aborts the launched run without a partial roster or mission claim when spawn persistence fails', async () => {
+  it('does not start a turn and tears down the created agent scope when roster persistence fails before launch', async () => {
     const forced = vi
       .spyOn(TowerStore.prototype, 'registerSpawnedAgent')
-      .mockRejectedValueOnce(new TowerProtocolError('forced post-launch failure'));
+      .mockRejectedValueOnce(new TowerProtocolError('forced pre-launch failure'));
     try {
       const result = await execute(WORKER_ARGS);
 
       expect(result.isError).toBe(true);
-      expect(result.output).toContain('forced post-launch failure');
-      expect(runAgent.mock.calls[0]?.[2]?.signal.aborted).toBe(true);
+      expect(result.output).toContain('forced pre-launch failure');
+      expect(runAgent).not.toHaveBeenCalled();
+      expect(removeAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId: 'agent-7' }),
+      );
       const state = await store.load();
       expect(state.roster.agents.some((agent) => agent.agentId === 'agent-7')).toBe(false);
       expect(state.missions[0]?.status).toBe('planned');
@@ -420,6 +427,68 @@ describe('TowerSpawnOp', () => {
     } finally {
       forced.mockRestore();
     }
+  });
+
+  it('persists the worker roster entry before its first turn so an immediate inbox read succeeds', async () => {
+    runAgent.mockImplementationOnce(async (agent: AgentContext) => {
+      const state = await store.load();
+      expect(store.resolveCallerName(state, agent.agentId)).toBe('agent-build');
+      expect(state.missions[0]?.owner).toBe('agent-build');
+      await expect(store.readUnreadInbox('agent-build', 5)).resolves.toEqual([]);
+      return {
+        agentId: agent.agentId,
+        turn: undefined,
+        completion: completion.promise,
+      } as unknown as AgentRunHandle;
+    });
+
+    const result = await execute(WORKER_ARGS);
+    expect(result.isError).toBeUndefined();
+  });
+
+  it('persists the reviewer roster entry before its first turn so an immediate tower.review succeeds', async () => {
+    await git(repo, 'checkout', '-b', 'feat/build-gemm');
+    await writeFile(join(repo, 'gemm.ts'), 'export const gemm = 1;\n');
+    await git(repo, 'add', 'gemm.ts');
+    await git(repo, 'commit', '-m', 'gemm');
+    await git(repo, 'checkout', 'main');
+
+    runAgent.mockImplementationOnce(async (agent: AgentContext) => {
+      const state = await store.load();
+      const caller = store.resolveCallerName(state, agent.agentId);
+      expect(caller).toBe('reviewer-a');
+      const submitted = await store.submitReview(caller, {
+        target: 'feat/build-gemm',
+        status: 'clean',
+        merge: 'merge',
+        findings: 'none',
+        decision: 'fast first-turn review',
+      });
+      expect(submitted.review.file).toContain('review');
+      return {
+        agentId: agent.agentId,
+        turn: undefined,
+        completion: completion.promise,
+      } as unknown as AgentRunHandle;
+    });
+
+    const result = await execute(argsFor('reviewer'));
+    expect(result.isError, JSON.stringify(result)).toBeUndefined();
+  });
+
+  it('marks the roster entry died when the first turn fails to start after registration', async () => {
+    runAgent.mockRejectedValueOnce(new Error('turn rejected'));
+
+    const result = await execute(WORKER_ARGS);
+
+    expect(result.isError).toBe(true);
+    expect(result.output).toContain('tower spawn failed: turn rejected');
+    const entry = (await store.load()).roster.agents.find((agent) => agent.agentId === 'agent-7');
+    expect(entry).toMatchObject({
+      name: 'agent-build',
+      deathStatus: 'failed',
+      deathReason: 'turn rejected',
+    });
   });
 
   it('spawns a detached tower-worker, registers the roster entry, and releases the slot on settle', async () => {

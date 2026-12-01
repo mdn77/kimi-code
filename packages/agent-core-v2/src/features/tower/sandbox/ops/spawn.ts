@@ -298,21 +298,83 @@ export class TowerSpawnOp implements ExecutableTool<TowerSpawnInput> {
         let slotHeld = true;
         try {
           const controller = new AbortController();
-          const abortBeforeStart = (): void => {
-            controller.abort(signal.reason);
-          };
-          if (signal.aborted) abortBeforeStart();
-          else signal.addEventListener('abort', abortBeforeStart, { once: true });
-          let handle: SubagentHandle;
+          let createdContext: AgentContext;
           try {
-            handle = await this.launch(prompt, description, toolCallId, controller, binding);
+            createdContext = await this.createWorker(binding);
           } catch (error) {
             return {
               output: `tower spawn failed: ${error instanceof Error ? error.message : String(error)}`,
               isError: true,
             };
-          } finally {
-            signal.removeEventListener('abort', abortBeforeStart);
+          }
+          const createdAgentId = createdContext.agentId;
+
+          try {
+            await store.registerSpawnedAgent(
+              {
+                name: args.name,
+                agentId: createdAgentId,
+                sessionId: this.sessionContext.sessionId,
+                kind: args.kind,
+                missionId: mission?.id,
+                reviewTarget,
+                reviewMissionId: reviewMission?.id,
+                worktree: mission?.worktree,
+                branch: mission?.branch,
+                spawnedAt: new Date().toISOString(),
+              },
+              mission === undefined ? undefined : { id: mission.id, owner: args.name },
+            );
+            await store.appendLog(
+              TOWER_NAME,
+              'spawn',
+              {
+                name: args.name,
+                kind: args.kind,
+                agent: createdAgentId,
+                mission: mission?.id,
+                target: reviewTarget,
+                model: binding?.model,
+              },
+              mission !== undefined
+                ? join(MISSIONS_DIR, missionFileName(mission.id, mission.slug))
+                : undefined,
+            );
+          } catch (error) {
+            controller.abort(error);
+            await this.agentLifecycle.remove(createdContext).catch(() => {});
+            throw error;
+          }
+
+          let handle: SubagentHandle;
+          {
+            const abortBeforeStart = (): void => {
+              controller.abort(signal.reason);
+            };
+            if (signal.aborted) abortBeforeStart();
+            else signal.addEventListener('abort', abortBeforeStart, { once: true });
+            try {
+              handle = await this.startWorkerTurn(
+                createdContext,
+                prompt,
+                description,
+                toolCallId,
+                controller,
+                binding,
+              );
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              controller.abort(error);
+              await store
+                .markAgentDied(createdAgentId, 'failed', message, this.sessionContext.sessionId)
+                .then(
+                  () => undefined,
+                  () => undefined,
+                );
+              return { output: `tower spawn failed: ${message}`, isError: true };
+            } finally {
+              signal.removeEventListener('abort', abortBeforeStart);
+            }
           }
           pendingSpawnAbort = controller;
 
@@ -357,10 +419,6 @@ export class TowerSpawnOp implements ExecutableTool<TowerSpawnInput> {
             forceHandle.unref?.();
           });
 
-          let terminal: {
-            readonly status: 'completed' | 'failed' | 'timed_out' | 'killed';
-            readonly stopReason?: string;
-          } | undefined;
           const requestAbort = (): void => {
             controller.abort(signal.reason);
           };
@@ -374,16 +432,20 @@ export class TowerSpawnOp implements ExecutableTool<TowerSpawnInput> {
           });
           const settled = completion.then(
             (outcome): ExecutableToolResult => {
-              terminal = { status: 'completed' };
               setFields();
               return { output: outcome.result };
             },
-            (error: unknown): ExecutableToolResult => {
+            async (error: unknown): Promise<ExecutableToolResult> => {
               const status = timedOut ? 'timed_out' : signal.aborted ? 'killed' : 'failed';
               stopReason ??= stopReasonText(error);
               this.cancelOrphanedWorkerTurns(handle.agentId, stopReason);
-              terminal = { status, stopReason };
               setFields();
+              await store
+                .markAgentDied(handle.agentId, status, stopReason, this.sessionContext.sessionId)
+                .then(
+                  () => undefined,
+                  () => undefined,
+                );
               return { output: stopReason, isError: true };
             },
           );
@@ -391,45 +453,6 @@ export class TowerSpawnOp implements ExecutableTool<TowerSpawnInput> {
             this.rateLimit.release();
           });
           slotHeld = false;
-
-          await store.registerSpawnedAgent(
-            {
-              name: args.name,
-              agentId: handle.agentId,
-              sessionId: this.sessionContext.sessionId,
-              kind: args.kind,
-              missionId: mission?.id,
-              reviewTarget,
-              reviewMissionId: reviewMission?.id,
-              worktree: mission?.worktree,
-              branch: mission?.branch,
-              spawnedAt: new Date().toISOString(),
-            },
-            mission === undefined ? undefined : { id: mission.id, owner: args.name },
-          );
-          if (terminal !== undefined && terminal.status !== 'completed') {
-            await store.markAgentDied(
-              handle.agentId,
-              terminal.status,
-              terminal.stopReason,
-              this.sessionContext.sessionId,
-            );
-          }
-          await store.appendLog(
-            TOWER_NAME,
-            'spawn',
-            {
-              name: args.name,
-              kind: args.kind,
-              agent: handle.agentId,
-              mission: mission?.id,
-              target: reviewTarget,
-              model: binding?.model,
-            },
-            mission !== undefined
-              ? join(MISSIONS_DIR, missionFileName(mission.id, mission.slug))
-              : undefined,
-          );
 
           const acknowledgement = [
             `name: ${args.name}`,
@@ -488,7 +511,31 @@ export class TowerSpawnOp implements ExecutableTool<TowerSpawnInput> {
     loop.cancel(undefined, reason);
   }
 
-  private async launch(
+  private async createWorker(binding: SubagentBinding | undefined): Promise<AgentContext> {
+    try {
+      const model = binding === undefined ? undefined : this.modelCatalog.get(binding.model);
+      const createdContext = await this.agentLifecycle.create({
+        binding: {
+          profile: TOWER_WORKER_PROFILE,
+          model: binding?.model,
+          thinking: resolveSubagentThinking(this.config, model, binding?.thinking),
+        },
+        labels: subagentLabels(this.callerAgentId),
+      });
+      this.agentLifecycle
+        .handleOf(createdContext.agentId)!
+        .accessor.get(IAgentPermissionModeService)
+        .setMode('auto');
+      return createdContext;
+    } catch (error) {
+      throw binding === undefined
+        ? error
+        : wrapSubagentModelError(error, binding.model, this.profile.data().modelAlias);
+    }
+  }
+
+  private async startWorkerTurn(
+    createdContext: AgentContext,
     prompt: string,
     description: string,
     toolCallId: string,
@@ -499,26 +546,8 @@ export class TowerSpawnOp implements ExecutableTool<TowerSpawnInput> {
     if (requester === undefined) {
       throw new Error(`Caller agent "${this.callerAgentId}" does not exist`);
     }
-
-    let createdContext: AgentContext;
-    try {
-      const model = binding === undefined ? undefined : this.modelCatalog.get(binding.model);
-      createdContext = await this.agentLifecycle.create({
-        binding: {
-          profile: TOWER_WORKER_PROFILE,
-          model: binding?.model,
-          thinking: resolveSubagentThinking(this.config, model, binding?.thinking),
-        },
-        labels: subagentLabels(this.callerAgentId),
-      });
-    } catch (error) {
-      throw binding === undefined
-        ? error
-        : wrapSubagentModelError(error, binding.model, this.profile.data().modelAlias);
-    }
-    const created = this.agentLifecycle.handleOf(createdContext.agentId)!;
-    created.accessor.get(IAgentPermissionModeService).setMode('auto');
     const agentId = createdContext.agentId;
+    const created = this.agentLifecycle.handleOf(agentId)!;
 
     emitAgentRunSpawned(requester, agentId, {
       profileName: TOWER_WORKER_PROFILE,
