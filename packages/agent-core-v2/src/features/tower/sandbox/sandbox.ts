@@ -138,6 +138,12 @@ const BOOTSTRAP = `
     return Object.freeze(obj);
   };
   globalThis.tower = freeze(api);
+  Object.defineProperty(globalThis, '__sandboxValue', {
+    value: undefined,
+    writable: true,
+    configurable: false,
+    enumerable: false,
+  });
   Object.defineProperty(globalThis, '__drainTowerOps', {
     value: async () => {
       while (pendingOps.size > 0) {
@@ -434,6 +440,6 @@ function formatInSandbox(
   try {
     return new Script(expression).runInContext(context, { timeout: syncTimeoutMs }) as string;
   } finally {
-    delete context['__sandboxValue'];
+    context['__sandboxValue'] = undefined;
   }
 }

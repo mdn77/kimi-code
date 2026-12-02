@@ -508,6 +508,16 @@ describe('runTowerSandbox', () => {
     expect(result.returnValue).toBe('1');
   });
 
+  it('does not let sandbox code install accessors on the internal formatting slot', async () => {
+    const result = await runTowerSandbox(makeOptions(
+      `try { Object.defineProperty(globalThis, '__sandboxValue', { get() { while (true) {} }, configurable: true }); } catch {}
+       return { safe: true };`,
+      { budget: { timeoutMs: 2_000, syncTimeoutMs: 100, maxOutputChars: 500 } },
+    ));
+    expect(result.isError).toBe(false);
+    expect(result.returnValue).toContain('"safe": true');
+  });
+
   it('formats thrown objects inside a timed VM script instead of coercing on the host', async () => {
     const onInterrupt = vi.fn();
     const looping = await runTowerSandbox(makeOptions(
