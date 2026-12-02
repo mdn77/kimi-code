@@ -75,7 +75,7 @@ export function cropRegionPixels(
   };
 }
 
-type Locale = 'en' | 'zh';
+type Locale = 'en' | 'zh' | 'ru';
 
 interface OverlayContext {
   captureId: string;

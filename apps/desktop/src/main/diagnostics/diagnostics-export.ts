@@ -40,6 +40,18 @@ const EXPORT_STRINGS: Record<TrayLocale, ExportStrings> = {
     manualHint: (folders) => `也可以直接把下面${folders > 1 ? '这些' : '这个'}文件夹压缩后发给我们：`,
     openLogsFolder: '打开日志文件夹',
   },
+  ru: {
+    exportedTitle: 'Диагностика экспортирована',
+    exportedDetail: (path) =>
+      `Сохранено в:\n${path}\n\nАрхив содержит журналы приложения, отчёты о сбоях и сведения о среде. Журналы могут содержать пути к файлам, а отчёты о сбоях — небольшие фрагменты памяти. Передавайте архив только команде Kimi Code.`,
+    showInFolder: 'Показать в папке',
+    ok: 'ОК',
+    failedTitle: 'Не удалось экспортировать диагностику',
+    manualHint: (folders) => folders > 1
+      ? 'Также можно заархивировать эти папки и отправить их нам:'
+      : 'Также можно заархивировать эту папку и отправить её нам:',
+    openLogsFolder: 'Открыть папку журналов',
+  },
   en: {
     exportedTitle: 'Diagnostics exported',
     exportedDetail: (path) =>

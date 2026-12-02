@@ -129,7 +129,7 @@ export function runWhenInitialized(initialized: Ref<boolean>, fn: () => void): (
 interface TrayAttentionBridge {
   setTrayAttention: (attention: TrayAttentionCounts) => void;
   onTraySelectSession: (cb: (sessionId: string) => void) => () => void;
-  setLocale: (locale: 'en' | 'zh') => void;
+  setLocale: (locale: 'en' | 'zh' | 'ru') => void;
 }
 
 export function createTrayLocaleSync(
@@ -142,7 +142,7 @@ export function createTrayLocaleSync(
   return watch(
     locale,
     (value) => {
-      bridge.setLocale(value === 'zh' ? 'zh' : 'en');
+      bridge.setLocale(value === 'zh' || value === 'ru' ? value : 'en');
     },
     { immediate: true },
   );

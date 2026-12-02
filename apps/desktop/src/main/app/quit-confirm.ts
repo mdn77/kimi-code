@@ -63,6 +63,21 @@ const QUIT_CONFIRM_STRINGS: Record<TrayLocale, QuitConfirmStrings> = {
     updateContinueSessions: '重启后继续这些会话',
     updateConfirm: '重启并更新',
   },
+  ru: {
+    title: 'Выйти из Kimi Code?',
+    detail: 'На этом компьютере всё ещё выполняются сессии. При выходе они будут прерваны.',
+    detailRemoteControl: 'Удалённое управление запущено. Выход из приложения остановит его',
+    detailBoth: 'Сессии всё ещё выполняются и будут прерваны. Удалённое управление также будет остановлено',
+    cancel: 'Отмена',
+    quit: 'Выйти',
+    updateTitle: 'Перезапустить и обновить Kimi Code?',
+    updateDetail: 'Сессии всё ещё выполняются и будут прерваны перезапуском.',
+    updateDetailSessions: 'Эти сессии всё ещё выполняются и будут прерваны перезапуском:',
+    updateMoreSessions: 'и ещё {count}',
+    updateDetailRemoteControl: 'Удалённое управление запущено и будет остановлено перезапуском',
+    updateContinueSessions: 'Продолжить эти сессии после перезапуска',
+    updateConfirm: 'Перезапустить и обновить',
+  },
   en: {
     title: 'Quit Kimi Code?',
     detail: 'Sessions are still in progress on this machine and will be interrupted if you quit.',
@@ -90,7 +105,8 @@ export function setQuitConfirmLocale(locale: TrayLocale | null): void {
 function effectiveQuitConfirmLocale(): TrayLocale {
   if (quitConfirmLocale !== null) return quitConfirmLocale;
   try {
-    return app.getLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    const locale = app.getLocale().toLowerCase();
+    return locale.startsWith('zh') ? 'zh' : locale.startsWith('ru') ? 'ru' : 'en';
   } catch {
     return 'en';
   }

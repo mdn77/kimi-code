@@ -305,23 +305,31 @@ export function setUncaughtErrorNotice(notice: UncaughtErrorNotice | null): void
 }
 
 function uncaughtErrorReport(error: unknown): UncaughtErrorReport {
-  const zh = app.getLocale().toLowerCase().startsWith('zh');
-  const title = zh ? '应用发生内部错误' : 'A JavaScript error occurred in the main process';
+  const locale = app.getLocale().toLowerCase();
+  const strings = locale.startsWith('zh')
+    ? {
+        title: '应用发生内部错误',
+        unavailable: '\n\n（日志文件不可用）',
+        writeFailed: '\n\n（日志写入失败，本次错误可能未被记录）',
+        logFile: (path: string) => `\n\n日志文件：${path}`,
+      }
+    : locale.startsWith('ru')
+      ? {
+          title: 'В основном процессе произошла ошибка JavaScript',
+          unavailable: '\n\n(файл журнала недоступен)',
+          writeFailed: '\n\n(не удалось записать журнал; эта ошибка может быть не сохранена)',
+          logFile: (path: string) => `\n\nФайл журнала: ${path}`,
+        }
+      : {
+          title: 'A JavaScript error occurred in the main process',
+          unavailable: '\n\n(log file unavailable)',
+          writeFailed: '\n\n(log write failed; this error may not be recorded)',
+          logFile: (path: string) => `\n\nLog file: ${path}`,
+        };
   const shownPath =
     logFilePath !== null && !existsSync(logFilePath) ? `${logFilePath}.1` : logFilePath;
-  const logLine =
-    shownPath === null
-      ? zh
-        ? '\n\n（日志文件不可用）'
-        : '\n\n(log file unavailable)'
-      : !lastLineWritten
-        ? zh
-          ? '\n\n（日志写入失败，本次错误可能未被记录）'
-          : '\n\n(log write failed; this error may not be recorded)'
-        : zh
-          ? `\n\n日志文件：${shownPath}`
-          : `\n\nLog file: ${shownPath}`;
-  return { title, detail: `${formatError(error)}${logLine}` };
+  const logLine = shownPath === null ? strings.unavailable : !lastLineWritten ? strings.writeFailed : strings.logFile(shownPath);
+  return { title: strings.title, detail: `${formatError(error)}${logLine}` };
 }
 
 function surfaceUncaught(error: unknown): void {

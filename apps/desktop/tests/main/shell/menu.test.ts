@@ -205,6 +205,16 @@ describe('menuTemplate', () => {
       expect(mocks.sendToRenderer).toHaveBeenCalledWith(IPC.menuAction, id);
     }
   });
+  it('localizes native app menus into Russian', () => {
+    const template = menuTemplate(true, 'ru');
+    expect(template[1]?.label).toBe('Файл');
+    expect(template[2]?.label).toBe('Правка');
+    expect(template[5]?.label).toBe('Справка');
+    const appItems = submenuItems(template[0] as MenuItemConstructorOptions);
+    expect(appItems.find((item) => item.role === 'about')?.label).toBe('О Kimi Code');
+    expect(appItems.find((item) => item.role === 'quit')?.label).toBe('Выйти из Kimi Code');
+  });
+
   it('restores the standard macOS app-menu roles with bilingual labels', () => {
     for (const [locale, labels] of [
       ['zh', ['服务', '隐藏 Kimi Code', '隐藏其他', '全部显示']],

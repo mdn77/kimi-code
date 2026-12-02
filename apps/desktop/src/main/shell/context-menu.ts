@@ -41,6 +41,23 @@ const CONTEXT_MENU_STRINGS: Record<TrayLocale, ContextMenuStrings> = {
     copyHighlight: '复制选中文字的链接',
     services: '服务',
   },
+  ru: {
+    lookUp: 'Найти «{selection}»',
+    undo: 'Отменить',
+    redo: 'Повторить',
+    cut: 'Вырезать',
+    copy: 'Копировать',
+    paste: 'Вставить',
+    pasteAndMatchStyle: 'Вставить с учётом стиля',
+    selectAll: 'Выделить всё',
+    inspectElement: 'Проверить элемент',
+    annotateElement: 'Добавить аннотацию',
+    openLinkTab: 'Открыть ссылку в новой вкладке',
+    openLinkWindow: 'Открыть ссылку в новом окне',
+    copyLink: 'Копировать адрес ссылки',
+    copyHighlight: 'Копировать ссылку на выделенный текст',
+    services: 'Службы',
+  },
   en: {
     lookUp: 'Look Up “{selection}”',
     undo: 'Undo',
@@ -67,7 +84,8 @@ export function effectiveContextMenuLocale(): TrayLocale {
     return contextMenuLocale;
   }
   try {
-    return app.getLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    const locale = app.getLocale().toLowerCase();
+    return locale.startsWith('zh') ? 'zh' : locale.startsWith('ru') ? 'ru' : 'en';
   } catch {
     return 'en';
   }

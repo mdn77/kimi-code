@@ -107,6 +107,9 @@ describe('editableMenuTemplate', () => {
     const en = editableMenuTemplate(info(), 'en', false, vi.fn(), vi.fn());
     expect(en.some((item) => item.label === 'Undo')).toBe(true);
     expect(findByRole(en, 'selectAll')?.label).toBe('Select All');
+    const ru = editableMenuTemplate(info(), 'ru', false, vi.fn(), vi.fn());
+    expect(ru.some((item) => item.label === 'Отменить')).toBe(true);
+    expect(findByRole(ru, 'selectAll')?.label).toBe('Выделить всё');
   });
 
   it('Look Up carries the selection and fires showDefinitionForSelection', () => {

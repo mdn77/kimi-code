@@ -130,7 +130,7 @@ export type WindowBridge = {
   onFullscreenChanged: (cb: (fullscreen: boolean) => void) => () => void;
   setTrayAttention: (attention: TrayAttention) => void;
   onTraySelectSession: (cb: (sessionId: string) => void) => () => void;
-  setLocale: (locale: 'en' | 'zh') => void;
+  setLocale: (locale: 'en' | 'zh' | 'ru') => void;
   setMenuShortcuts: (bindings: Record<string, string | null>) => void;
   setMenuSuspended: (suspended: boolean) => void;
   setTerminalMenuFocus: (focused: boolean) => void;
@@ -201,7 +201,7 @@ export const windowBridge: WindowBridge = {
     return () => ipcRenderer.removeListener('kimi:tray-select-session', listener);
   },
   setLocale: (locale) => {
-    if (locale === 'en' || locale === 'zh') {
+    if (locale === 'en' || locale === 'zh' || locale === 'ru') {
       ipcRenderer.send('kimi:locale', locale);
     }
   },

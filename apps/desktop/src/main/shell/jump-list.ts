@@ -84,6 +84,7 @@ export function parseLaunchArgs(argv: readonly string[]): LaunchAction {
 const JUMP_LIST_STRINGS: Record<TrayLocale, { newChat: string; recent: string }> = {
   zh: { newChat: '新建会话', recent: '最近' },
   en: { newChat: 'New Session', recent: 'Recent' },
+  ru: { newChat: 'Новая сессия', recent: 'Недавние' },
 };
 
 export function buildJumpListCategories(
@@ -132,7 +133,8 @@ function applyJumpList(): void {
   let locale = jumpListLocale;
   if (locale === null) {
     try {
-      locale = app.getLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en';
+      const systemLocale = app.getLocale().toLowerCase();
+      locale = systemLocale.startsWith('zh') ? 'zh' : systemLocale.startsWith('ru') ? 'ru' : 'en';
     } catch {
       locale = 'en';
     }

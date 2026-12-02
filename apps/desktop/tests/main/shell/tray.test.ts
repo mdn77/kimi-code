@@ -79,6 +79,7 @@ describe('trayOpenLabel', () => {
   it('names the app explicitly in both locales', () => {
     expect(trayOpenLabel('zh')).toBe('打开 Kimi Code');
     expect(trayOpenLabel('en')).toBe('Open Kimi Code');
+    expect(trayOpenLabel('ru')).toBe('Открыть Kimi Code');
   });
 });
 
@@ -184,6 +185,15 @@ describe('trayAttentionSummary', () => {
     expect(trayAttentionSummary(attention({ unread: 3, approvals: 2, questions: 1 }), 'en')).toBe(
       '3 unread · 2 to approve · 1 to answer',
     );
+  });
+
+  it('uses Russian plural forms in the pending breakdown', () => {
+    expect(trayAttentionSummary(attention({ unread: 1 }), 'ru')).toBe('1 непрочитанное');
+    expect(trayAttentionSummary(attention({ unread: 2 }), 'ru')).toBe('2 непрочитанных');
+    expect(trayAttentionSummary(attention({ unread: 5 }), 'ru')).toBe('5 непрочитанных');
+    expect(trayAttentionSummary(attention({ approvals: 1 }), 'ru')).toBe('1 требует одобрения');
+    expect(trayAttentionSummary(attention({ approvals: 2 }), 'ru')).toBe('2 требуют одобрения');
+    expect(trayAttentionSummary(attention({ approvals: 5 }), 'ru')).toBe('5 требуют одобрения');
   });
 
   it('omits kinds with a zero count', () => {

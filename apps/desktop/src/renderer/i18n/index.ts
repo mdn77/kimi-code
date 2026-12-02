@@ -4,6 +4,7 @@ import { safeSetString, STORAGE_KEYS } from '@moonshot-ai/app-core/lib';
 export const availableLocales = [
   { code: 'en', label: 'English' },
   { code: 'zh', label: '简体中文' },
+  { code: 'ru', label: 'Русский' },
 ] as const;
 
 export type LocaleCode = (typeof availableLocales)[number]['code'];

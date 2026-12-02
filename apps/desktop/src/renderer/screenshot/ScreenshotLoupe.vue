@@ -14,6 +14,7 @@ const props = defineProps<{
 
 const STRINGS = {
   zh: { info: '像素信息', position: '坐标', copy: '复制颜色', copied: '已复制颜色', copyHint: '按 C 复制颜色值', switchHint: '按 Shift 切换 RGBA/HEX' },
+  ru: { info: 'Информация о пикселе', position: 'Координаты', copy: 'Копировать цвет', copied: 'Цвет скопирован', copyHint: 'C — копировать значение цвета', switchHint: 'Shift — переключить RGBA/HEX' },
   en: { info: 'Pixel information', position: 'Position', copy: 'Copy color', copied: 'Color copied', copyHint: 'Press C to copy', switchHint: 'Shift for RGBA/HEX' },
 } as const;
 

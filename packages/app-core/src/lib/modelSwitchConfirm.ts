@@ -105,7 +105,7 @@ export function upstreamModelIdFromConfigModels(
 
 export function resolveModelSwitchHint(
   rule: ModelSwitchRule | undefined,
-  locale: 'en' | 'zh',
+  locale: 'en' | 'zh' | 'ru',
 ): string | undefined {
   if (rule?.hint === undefined) return undefined;
   return (locale === 'zh' ? rule.hint.zh : undefined) ?? rule.hint.en;
@@ -113,7 +113,7 @@ export function resolveModelSwitchHint(
 
 export function resolveModelSwitchWarning(
   rule: ModelSwitchRule | undefined,
-  locale: 'en' | 'zh',
+  locale: 'en' | 'zh' | 'ru',
 ): string | undefined {
   if (rule?.warning === undefined) return undefined;
   return (locale === 'zh' ? rule.warning.zh : undefined) ?? rule.warning.en;

@@ -194,6 +194,8 @@ describe('quitConfirmStrings', () => {
     expect(quitConfirmStrings('zh').title).toContain('Kimi Code');
     expect(quitConfirmStrings('en')).toMatchObject({ cancel: 'Cancel', quit: 'Quit' });
     expect(quitConfirmStrings('en').title).toContain('Kimi Code');
+    expect(quitConfirmStrings('ru')).toMatchObject({ cancel: 'Отмена', quit: 'Выйти' });
+    expect(quitConfirmStrings('ru').title).toContain('Kimi Code');
     expect(quitConfirmStrings('zh').detailRemoteControl).not.toContain('重启后需手动开启');
     expect(quitConfirmStrings('en').detailRemoteControl).not.toContain('turn it on again');
   });

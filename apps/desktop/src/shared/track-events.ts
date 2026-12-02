@@ -46,7 +46,7 @@ const shortcutBindingChangedPropertiesSchema = z.discriminatedUnion('op', [
 const fontModeSchema = z.enum(['same', 'system', 'kimi', 'custom']);
 
 const settingsChangedPropertiesSchema = z.discriminatedUnion('key', [
-  z.object({ key: z.literal('language'), value: z.enum(['en', 'zh']), ...settingsSourcePanel }),
+  z.object({ key: z.literal('language'), value: z.enum(['en', 'zh', 'ru']), ...settingsSourcePanel }),
   z.object({ key: z.literal('theme'), value: z.enum(['system', 'light', 'dark']), ...settingsSourcePanel }),
   z.object({ key: z.literal('font-size'), value: z.enum(['small', 'medium', 'large', 'xlarge']), ...settingsSourcePanel }),
   z.object({ key: z.literal('vibrancy'), value: z.enum(['on', 'off']), ...settingsSourcePanel }),

@@ -128,7 +128,16 @@ export function dockBadgeText(attention: TrayAttention): string {
   return total > 0 ? String(total) : '';
 }
 
-export type TrayLocale = 'en' | 'zh';
+export type TrayLocale = 'en' | 'zh' | 'ru';
+
+function russianPlural(n: number, forms: readonly [string, string, string]): string {
+  const value = Math.abs(n);
+  const lastDigit = value % 10;
+  const lastTwoDigits = value % 100;
+  if (lastDigit === 1 && lastTwoDigits !== 11) return forms[0];
+  if (lastDigit >= 2 && lastDigit <= 4 && (lastTwoDigits < 12 || lastTwoDigits > 14)) return forms[1];
+  return forms[2];
+}
 
 interface TrayStrings {
   pending: string;
@@ -160,6 +169,20 @@ const TRAY_STRINGS: Record<TrayLocale, TrayStrings> = {
     itemApprovalsSuffix: (n) => `${n} 待批准`,
     itemQuestionsSuffix: (n) => `${n} 待回答`,
   },
+  ru: {
+    pending: 'Требуют внимания',
+    openApp: 'Открыть Kimi Code',
+    exportDiagnostics: 'Экспортировать диагностику…',
+    openLogsFolder: 'Открыть папку журналов',
+    quit: 'Выйти',
+    unnamedSession: 'Сессия без названия',
+    moreOverflow: (rest) => `Ещё ${rest}…`,
+    unreadPart: (n) => `${n} ${russianPlural(n, ['непрочитанное', 'непрочитанных', 'непрочитанных'])}`,
+    approvalsPart: (n) => `${n} ${russianPlural(n, ['требует', 'требуют', 'требуют'])} одобрения`,
+    questionsPart: (n) => `${n} ${russianPlural(n, ['требует', 'требуют', 'требуют'])} ответа`,
+    itemApprovalsSuffix: (n) => `${n} ${russianPlural(n, ['требует', 'требуют', 'требуют'])} одобрения`,
+    itemQuestionsSuffix: (n) => `${n} ${russianPlural(n, ['требует', 'требуют', 'требуют'])} ответа`,
+  },
   en: {
     pending: 'Pending',
     openApp: 'Open Kimi Code',
@@ -178,7 +201,8 @@ const TRAY_STRINGS: Record<TrayLocale, TrayStrings> = {
 
 function osTrayLocale(): TrayLocale {
   try {
-    return app.getLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    const locale = app.getLocale().toLowerCase();
+    return locale.startsWith('zh') ? 'zh' : locale.startsWith('ru') ? 'ru' : 'en';
   } catch {
     return 'en';
   }

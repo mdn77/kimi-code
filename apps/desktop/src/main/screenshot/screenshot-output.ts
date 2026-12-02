@@ -8,7 +8,7 @@ import { log } from '../diagnostics/log';
 import { configurePinnedScreenshot } from './screenshot-native';
 import { PIN_RESIZE_EDGES, resizePinnedBounds, type PinResizeEdge } from '../../shared/screenshot-pin';
 
-type Locale = 'en' | 'zh';
+type Locale = 'en' | 'zh' | 'ru';
 
 interface PinnedImage {
   token: string;
@@ -100,9 +100,10 @@ function resizePin(pin: PinnedImage, scaleDelta: number): void {
 
 export function pinMenu(pin: PinnedImage, locale: Locale): Menu {
   const zh = locale === 'zh';
+  const ru = locale === 'ru';
   return Menu.buildFromTemplate([
     {
-      label: zh ? '复制' : 'Copy',
+      label: zh ? '复制' : ru ? 'Копировать' : 'Copy',
       click: () => {
         void copyScreenshot(pin.png).catch((error: unknown) => {
           log.warn(`[screenshot] pin clipboard write failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -110,7 +111,7 @@ export function pinMenu(pin: PinnedImage, locale: Locale): Menu {
       },
     },
     {
-      label: zh ? '另存为…' : 'Save As…',
+      label: zh ? '另存为…' : ru ? 'Сохранить как…' : 'Save As…',
       click: () => {
         void saveScreenshot(pin.png, pin.window).catch((error: unknown) => {
           log.error('[kimi-desktop] pinned screenshot save failed', error);
@@ -118,13 +119,15 @@ export function pinMenu(pin: PinnedImage, locale: Locale): Menu {
             'screenshot-save',
             { title: '无法保存截图', detail: '请选择其他保存位置后重试', ok: '确定' },
             { title: "Couldn't save screenshot", detail: 'Choose another location and try again', ok: 'OK' },
+            undefined,
+            { title: 'Не удалось сохранить снимок', detail: 'Выберите другое расположение и повторите попытку', ok: 'ОК' },
           );
         });
       },
     },
     { type: 'separator' },
     {
-      label: zh ? '透明度' : 'Opacity',
+      label: zh ? '透明度' : ru ? 'Непрозрачность' : 'Opacity',
       submenu: [0.25, 0.5, 0.75, 1].map((opacity) => ({
         label: `${Math.round(opacity * 100)}%`,
         type: 'radio' as const,
@@ -133,7 +136,7 @@ export function pinMenu(pin: PinnedImage, locale: Locale): Menu {
       })),
     },
     {
-      label: zh ? '5 秒内可点击穿透' : 'Click-through for 5 seconds',
+      label: zh ? '5 秒内可点击穿透' : ru ? 'Пропускать нажатия 5 секунд' : 'Click-through for 5 seconds',
       click: () => {
         pin.window.setIgnoreMouseEvents(true, { forward: true });
         setTimeout(() => {
@@ -142,7 +145,7 @@ export function pinMenu(pin: PinnedImage, locale: Locale): Menu {
       },
     },
     { type: 'separator' },
-    { label: zh ? '关闭' : 'Close', click: () => pin.window.close() },
+    { label: zh ? '关闭' : ru ? 'Закрыть' : 'Close', click: () => pin.window.close() },
   ]);
 }
 

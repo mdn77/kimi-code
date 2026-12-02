@@ -5,7 +5,7 @@ export function dataUrl(html: string): string {
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
 
-export type ScreenLocale = 'en' | 'zh';
+export type ScreenLocale = 'en' | 'zh' | 'ru';
 export type ScreenAction = 'retry-connection' | 'export-diagnostics' | 'open-logs-folder' | 'restart-app';
 export type StartupStage = 'preparing' | 'server' | 'loading';
 
@@ -38,6 +38,10 @@ const SCREEN_STRINGS: Record<ScreenLocale, { title: string; logLabel: string }> 
     title: '无法启动本地服务',
     logLabel: '日志目录：',
   },
+  ru: {
+    title: 'Не удалось запустить локальный сервер',
+    logLabel: 'Папка журналов: ',
+  },
   en: {
     title: 'Failed to start the local server',
     logLabel: 'Logs folder: ',
@@ -48,6 +52,10 @@ const WAITING_STRINGS: Record<ScreenLocale, { title: string; body: string }> = {
   zh: {
     title: '正在完成更新…',
     body: '正在安装新版本，通常需要几分钟。完成后将自动打开，请勿关闭窗口。',
+  },
+  ru: {
+    title: 'Завершение обновления…',
+    body: 'Kimi Code устанавливает новую версию. Обычно это занимает несколько минут — приложение откроется автоматически после завершения.',
   },
   en: {
     title: 'Finishing the update…',
@@ -60,6 +68,11 @@ const UPDATE_TIMEOUT_STRINGS: Record<ScreenLocale, { title: string; body: string
     title: '更新耗时超出预期',
     body: '新版本尚未安装完成，请稍后重试；若多次失败，请重启应用。',
     logLabel: '日志目录：',
+  },
+  ru: {
+    title: 'Обновление занимает больше времени, чем ожидалось',
+    body: 'Новая версия ещё не установлена. Подождите и повторите попытку; если ошибка повторяется, перезапустите приложение.',
+    logLabel: 'Папка журналов: ',
   },
   en: {
     title: 'The update is taking longer than expected',
@@ -82,6 +95,16 @@ const STARTUP_STRINGS: Record<
     slowTitle: '启动时间比平时长',
     slowBody: '可以继续等待，或导出诊断信息发给我们',
   },
+  ru: {
+    title: 'Запуск Kimi Code…',
+    stages: {
+      preparing: 'Подготовка среды',
+      server: 'Запуск локального сервера',
+      loading: 'Загрузка интерфейса',
+    },
+    slowTitle: 'Запуск занимает больше времени, чем обычно',
+    slowBody: 'Можно подождать или экспортировать диагностику и отправить её нам',
+  },
   en: {
     title: 'Starting Kimi Code…',
     stages: {
@@ -101,6 +124,12 @@ const ACTION_STRINGS: Record<ScreenLocale, Record<ScreenAction, string>> = {
     'open-logs-folder': '打开日志文件夹',
     'restart-app': '重启应用',
   },
+  ru: {
+    'retry-connection': 'Повторить подключение',
+    'export-diagnostics': 'Экспортировать диагностику',
+    'open-logs-folder': 'Открыть папку журналов',
+    'restart-app': 'Перезапустить приложение',
+  },
   en: {
     'retry-connection': 'Retry connection',
     'export-diagnostics': 'Export diagnostics',
@@ -111,7 +140,8 @@ const ACTION_STRINGS: Record<ScreenLocale, Record<ScreenAction, string>> = {
 
 export function screenLocale(): ScreenLocale {
   try {
-    return app.getLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    const locale = app.getLocale().toLowerCase();
+    return locale.startsWith('zh') ? 'zh' : locale.startsWith('ru') ? 'ru' : 'en';
   } catch {
     return 'en';
   }

@@ -110,7 +110,7 @@ export function defaultShellEnv(
     if (typeof value === 'string') clean[key] = value;
   }
   if (platform !== 'win32' && clean['LANG'] === undefined && clean['LC_ALL'] === undefined) {
-    clean['LANG'] = locale.toLowerCase().startsWith('zh') ? 'zh_CN.UTF-8' : 'en_US.UTF-8';
+    clean['LANG'] = locale.toLowerCase().startsWith('zh') ? 'zh_CN.UTF-8' : locale.toLowerCase().startsWith('ru') ? 'ru_RU.UTF-8' : 'en_US.UTF-8';
   }
   return clean;
 }

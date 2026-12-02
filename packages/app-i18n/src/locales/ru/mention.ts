@@ -1,0 +1,23 @@
+export default {
+  "searching": "Поиск…",
+  "searchingFor": "Поиск \"{query}\"…",
+  "noMatch": "Совпадений нет",
+  "skills": "Навыки",
+  "sessions": "Сессии",
+  "backToMentions": "Назад | Вернуться | Возвратиться",
+  "project": "Проект",
+  "global": "Глобально",
+  "builtin": "встроенное",
+  "plugin": "Плагин",
+  "openSkill": "Открыть файл навыка",
+  "copyPath": "Копировать путь",
+  "attachmentUploadFailed": "Не удалось добавить вложение. Удалите его или перетащите файл снова для повторной попытки",
+  "attachmentUploadInterrupted": "Добавление вложения прервано. Удалите его или перетащите файл снова для повторной попытки",
+  "viewFullscreen": "На весь экран",
+  "mediaPreviewLoading": "Загрузка предпросмотра…",
+  "mediaPreviewUploading": "Добавление вложения — предпросмотр появится после завершения",
+  "mediaPreviewUnavailable": "Предпросмотр недоступен",
+  "stateUploading": "Подготовка",
+  "stateUploaded": "Готово к отправке",
+  "stateUploadFailed": "Ошибка"
+} as const;

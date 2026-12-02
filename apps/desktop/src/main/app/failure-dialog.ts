@@ -17,19 +17,30 @@ export function setFailureToastSender(sender: FailureToastSender): void {
   sendFailureToast = sender;
 }
 
-export function showFailureFeedback(kind: DesktopFailureKind, zh: FailureDialogCopy, en: FailureDialogCopy, url?: string): void {
+export function showFailureFeedback(kind: DesktopFailureKind, zh: FailureDialogCopy, en: FailureDialogCopy, url?: string, ru?: FailureDialogCopy): void {
   try {
     if (sendFailureToast(kind, url)) return;
   } catch (error) {
     log.warn(`[kimi-desktop] failure toast failed: ${String(error)}`);
   }
-  showFailureDialog(zh, en, url);
+  showFailureDialog(zh, en, url, ru);
 }
 
-export function showFailureDialog(zh: FailureDialogCopy, en: FailureDialogCopy, url?: string): void {
+export function showFailureDialog(zh: FailureDialogCopy, en: FailureDialogCopy, url?: string, ru?: FailureDialogCopy): void {
   try {
     const runtimeLocale = getRuntimeLocale();
-    const copy = runtimeLocale === 'zh' ? zh : runtimeLocale === 'en' ? en : app.getLocale().toLowerCase().startsWith('zh') ? zh : en;
+    const systemLocale = app.getLocale().toLowerCase();
+    const copy = runtimeLocale === 'zh'
+      ? zh
+      : runtimeLocale === 'ru'
+        ? ru ?? en
+        : runtimeLocale === 'en'
+          ? en
+          : systemLocale.startsWith('zh')
+            ? zh
+            : systemLocale.startsWith('ru')
+              ? ru ?? en
+              : en;
     const copyLink = url !== undefined && copy.copyLink !== undefined ? { label: copy.copyLink, url } : undefined;
     void dialog.showMessageBox({
       type: 'warning',

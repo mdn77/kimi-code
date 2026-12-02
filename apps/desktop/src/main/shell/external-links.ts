@@ -55,6 +55,7 @@ export function reportExternalLinkFailure(url: string, error: unknown): void {
     { title: '无法打开链接', detail: '系统未能调起浏览器，请复制链接后手动打开', ok: '确定', copyLink: '复制链接' },
     { title: "Couldn't open link", detail: "Couldn't open your browser. Copy the link and open it manually", ok: 'OK', copyLink: 'Copy link' },
     url,
+    { title: 'Не удалось открыть ссылку', detail: 'Не удалось открыть браузер. Скопируйте ссылку и откройте её вручную', ok: 'ОК', copyLink: 'Копировать ссылку' },
   );
 }
 
