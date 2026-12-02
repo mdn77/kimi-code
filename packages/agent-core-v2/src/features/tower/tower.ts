@@ -18,10 +18,6 @@ export const REMOVED_TOWER_TOOL_API: Readonly<Record<string, string>> = {
   TowerStatus: 'tower.status()',
 };
 
-export const REMOVED_TOWER_TOOL_NAMES: ReadonlySet<string> = new Set(
-  Object.keys(REMOVED_TOWER_TOOL_API),
-);
-
 export const TOWER_MAIN_EXECUTION_TOOL_NAMES: readonly string[] = [
   'TowerExec',
   ...Object.keys(REMOVED_TOWER_TOOL_API).filter(

@@ -3,11 +3,7 @@ import type { IAgentReminderService } from '#/features/reminder/reminderService'
 import { IAgentLoopService } from '#/agent/loop/loop';
 import type { ContextMessage } from '#/agent/contextMemory/types';
 import { IFlagService } from '#/app/flag/flag';
-import {
-  IAgentTowerService,
-  REMOVED_TOWER_TOOL_NAMES,
-  TOWER_FLAG_ID,
-} from '#/features/tower/tower';
+import { IAgentTowerService, TOWER_FLAG_ID } from '#/features/tower/tower';
 import TOWER_MODE_EXIT_REMINDER from './tower-mode-exit-reminder.md?raw';
 import TOWER_MODE_FULL_REMINDER from './tower-mode-full-reminder.md?raw';
 import TOWER_MODE_SPARSE_REMINDER from './tower-mode-sparse-reminder.md?raw';
@@ -17,13 +13,7 @@ const TOWER_MODE_FULL_REFRESH_TURNS = 5;
 const TOWER_MODE_INJECTION_VARIANT = 'tower_mode';
 const TOWER_MODE_EXIT_DISCLOSURE = 'exit';
 
-const LEGACY_TOWER_SESSION_NOTE =
-  '\n\nRestored session note: an earlier version drove this tower with individual Tower tools (TowerPlan/TowerSpawn/...). ' +
-  'Those tools have been removed. Your .tower/ workspace (missions, worktrees, reviews, inbox) is unchanged — continue it through TowerExec (tower.*) only.';
-
 export class TowerModeInjection extends Service {
-  private legacyHistoryNoted = false;
-
   constructor(
     injector: IAgentReminderService,
     @IAgentTowerService private readonly tower: IAgentTowerService,
@@ -42,31 +32,16 @@ export class TowerModeInjection extends Service {
             return { content: TOWER_MODE_EXIT_REMINDER, disclosure: TOWER_MODE_EXIT_DISCLOSURE };
           }
           if (!this.flags.enabled(TOWER_FLAG_ID)) return undefined;
-          const legacyNote = this.legacyHistoryNote(this.context.history());
           if (injectedPositions.length === 0 || lastDisclosure === TOWER_MODE_EXIT_DISCLOSURE) {
-            return `${TOWER_MODE_FULL_REMINDER}${legacyNote}`;
+            return TOWER_MODE_FULL_REMINDER;
           }
           const variant = towerModeReminderVariant(injectedAt, this.context.history());
-          if (variant === 'full') return `${TOWER_MODE_FULL_REMINDER}${legacyNote}`;
-          if (variant === 'sparse' || legacyNote.length > 0) {
-            return `${TOWER_MODE_SPARSE_REMINDER}${legacyNote}`;
-          }
+          if (variant === 'full') return TOWER_MODE_FULL_REMINDER;
+          if (variant === 'sparse') return TOWER_MODE_SPARSE_REMINDER;
           return undefined;
         },
       ),
     );
-  }
-
-  private legacyHistoryNote(history: readonly ContextMessage[]): string {
-    if (this.legacyHistoryNoted) return '';
-    const found = history.some(
-      (message) =>
-        message.role === 'assistant' &&
-        message.toolCalls.some((call) => REMOVED_TOWER_TOOL_NAMES.has(call.name)),
-    );
-    if (!found) return '';
-    this.legacyHistoryNoted = true;
-    return LEGACY_TOWER_SESSION_NOTE;
   }
 }
 

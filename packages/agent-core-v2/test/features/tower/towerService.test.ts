@@ -23,7 +23,6 @@ import { TurnEnded } from '#/agent/loop/turnOps';
 import { PromptSubmitted } from '#/agent/prompt/promptEvents';
 import { isUserCancellation } from '#/_base/utils/abort';
 import { runWillBeginStepHooks, stubLoopWithHooks, type StubLoop } from '../../agent/loop/stubs';
-import { appendContext } from '../../agent/contextMemory/stubs';
 import { IAgentToolPolicyService } from '#/agent/toolPolicy/toolPolicy';
 import { IAgentScopeContext, makeAgentScopeContext } from '#/agent/scopeContext/scopeContext';
 import { IAgentToolApprovalService } from '#/agent/toolApproval/toolApproval';
@@ -4284,27 +4283,6 @@ describe('TowerModeInjection', () => {
     expect(text).toContain('.tower/comms/');
     expect(text).not.toContain('This supersedes any other instructions');
     expect(text).not.toContain('never create or edit files under `.tower/` by hand');
-  });
-
-  it('adds a one-time migration note when restored history contains removed tower tool calls', async () => {
-    appendContext(context, {
-      role: 'assistant',
-      content: [],
-      toolCalls: [{ type: 'function', id: 'legacy-1', name: 'TowerSpawn', arguments: '{}' }],
-      origin: { kind: 'user' },
-    });
-
-    await injectDynamic(ctx);
-    const first = lastTowerReminder(context);
-    expect(first).toContain('Restored session note');
-    expect(first).toContain('TowerExec (tower.*)');
-
-    appendAssistantTurn(ctx, context, 'ack');
-    appendAssistantTurn(ctx, context, 'ack again');
-    await injectDynamic(ctx);
-    const second = lastTowerReminder(context);
-    expect(second.length).toBeGreaterThan(0);
-    expect(second).not.toContain('Restored session note');
   });
 
   it('injects the exit reminder when tower mode turns off after being active', async () => {
