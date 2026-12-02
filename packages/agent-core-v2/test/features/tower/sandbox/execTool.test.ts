@@ -633,6 +633,13 @@ describe('TowerExecTool', () => {
       expect(runaway.isError).toBe(true);
       expect(outputText(runaway)).toContain('operation budget');
 
+      const backgroundWait = await executeTool(agent.get(ITowerExecTool), {
+        args: { code: 'await sleep(30_000);' },
+        ...execContext(),
+      });
+      expect(backgroundWait.isError).toBe(true);
+      expect(outputText(backgroundWait)).toContain('cannot wait on background agents');
+
       const scope = agent.get(IAgentScopeContext);
       const scopeSpy = vi.spyOn(scope, 'agentId', 'get').mockReturnValue('agent-worker');
       const nonMain = await executeTool(agent.get(ITowerExecTool), {

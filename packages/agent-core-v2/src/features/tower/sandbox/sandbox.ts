@@ -5,6 +5,16 @@ export const TOWER_EXEC_DEFAULT_TIMEOUT_MS = 60_000;
 export const TOWER_EXEC_MAX_TIMEOUT_MS = 120_000;
 export const TOWER_EXEC_MAX_OUTPUT_CHARS = 12_000;
 export const TOWER_EXEC_MAX_STDOUT_LINES = 500;
+export const TOWER_EXEC_MAX_SLEEP_MS = 5_000;
+export const TOWER_EXEC_MAX_WAIT_MS = 15_000;
+export const TOWER_EXEC_POLL_READ_THRESHOLD = 4;
+
+const TOWER_EXEC_POLLING_NOTE =
+  'note: TowerExec should not poll for background agents — finish this turn and let the tower inbox wake resume you when a worker reports.';
+
+function stopBackgroundWaitReason(detail: string): string {
+  return `TowerExec cannot wait on background agents (${detail}) — finish this turn now; the tower inbox wake will resume you when a worker reports`;
+}
 
 export interface TowerSandboxBudget {
   readonly timeoutMs: number;
@@ -24,6 +34,7 @@ export interface RunTowerSandboxOptions {
   readonly code: string;
   readonly methods: readonly string[];
   readonly dispatch: (method: string, argsJson: string) => Promise<string | undefined>;
+  readonly isReadOnly?: (method: string) => boolean;
   readonly signal: AbortSignal;
   readonly budget: TowerSandboxBudget;
   readonly onInterrupt: (reason: string) => void;
@@ -150,12 +161,15 @@ function truncateText(text: string, maxChars: number): { text: string; truncated
 class SandboxTimeoutError extends Error {}
 
 export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<TowerSandboxResult> {
-  const { code, methods, dispatch, signal, budget, onInterrupt } = options;
+  const { code, methods, dispatch, isReadOnly, signal, budget, onInterrupt } = options;
   const lines: string[] = [];
   let retainedChars = 0;
   let droppedChars = 0;
   let truncated = false;
   let interruptedReason: string | undefined;
+  let pendingWaitMs = 0;
+  let pollWarning = false;
+  const readsSinceProgress = new Map<string, number>();
   const pendingSleeps = new Set<() => void>();
   let rejectInterrupted!: (error: Error) => void;
   const interruptedPromise = new Promise<never>((_resolve, reject) => {
@@ -242,6 +256,14 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
     if (typeof method !== 'string' || typeof argsJson !== 'string') {
       return JSON.stringify({ ok: false, error: 'tower api arguments must be JSON serializable' });
     }
+    if (isReadOnly?.(method) === true) {
+      const reads = (readsSinceProgress.get(method) ?? 0) + 1;
+      readsSinceProgress.set(method, reads);
+      if (reads > TOWER_EXEC_POLL_READ_THRESHOLD) pollWarning = true;
+    } else if (isReadOnly !== undefined) {
+      pendingWaitMs = 0;
+      readsSinceProgress.clear();
+    }
     pauseBudgetTimer();
     try {
       const value = await dispatch(method, argsJson);
@@ -259,7 +281,30 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
   const hostMethods = JSON.stringify(methods);
 
   const sleep = protectHostFunction((ms: number) => {
-    const duration = Math.max(0, Math.min(Number.isFinite(ms) ? ms : 0, budget.timeoutMs));
+    const requested = Math.max(0, Number.isFinite(ms) ? ms : 0);
+    if (interruptedReason === undefined && requested > TOWER_EXEC_MAX_SLEEP_MS) {
+      interrupt(
+        stopBackgroundWaitReason(
+          `sleep ${String(requested)}ms exceeds the ${String(TOWER_EXEC_MAX_SLEEP_MS)}ms per-call retry limit`,
+        ),
+      );
+    } else if (
+      interruptedReason === undefined &&
+      pendingWaitMs + requested > TOWER_EXEC_MAX_WAIT_MS
+    ) {
+      interrupt(
+        stopBackgroundWaitReason(
+          `cumulative idle sleep exceeded ${String(TOWER_EXEC_MAX_WAIT_MS)}ms without an intervening tower action`,
+        ),
+      );
+    }
+    if (interruptedReason !== undefined) {
+      const refused = Promise.reject(new SandboxTimeoutError(interruptedReason));
+      void refused.catch(() => {});
+      return refused;
+    }
+    pendingWaitMs += requested;
+    const duration = Math.min(requested, budget.timeoutMs);
     const promise = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         pendingSleeps.delete(cancel);
@@ -336,7 +381,7 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
         ? undefined
         : truncateText(returnValue, Math.max(0, budget.maxOutputChars - stdout.text.length));
     return {
-      stdout: stdout.text,
+      stdout: pollWarning ? `${stdout.text}\n\n${TOWER_EXEC_POLLING_NOTE}` : stdout.text,
       returnValue: clippedReturn?.text,
       isError: false,
       truncated: truncated || stdout.truncated || (clippedReturn?.truncated ?? false),
@@ -363,7 +408,7 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
     }
     const stdout = finalizeStdout();
     return {
-      stdout: stdout.text,
+      stdout: pollWarning ? `${stdout.text}\n\n${TOWER_EXEC_POLLING_NOTE}` : stdout.text,
       isError: true,
       errorMessage: message,
       truncated: truncated || stdout.truncated,

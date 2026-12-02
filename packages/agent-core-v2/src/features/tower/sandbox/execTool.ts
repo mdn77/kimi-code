@@ -65,6 +65,12 @@ import {
 const MAX_TOWER_EXEC_OPS = 64;
 const MAIN_READ_METHODS = ['status', 'missions', 'gate', 'inbox.list', 'inbox.ack'] as const;
 const WORKER_READ_METHODS = ['status', 'missions', 'inbox.list', 'inbox.ack'] as const;
+const PASSIVE_READ_METHODS: ReadonlySet<string> = new Set([
+  'status',
+  'missions',
+  'gate',
+  'inbox.list',
+]);
 type ReadMethod = (typeof MAIN_READ_METHODS)[number];
 
 interface ActionDefinition {
@@ -218,6 +224,7 @@ export class TowerExecTool implements ITowerExecTool {
       code: args.code,
       methods: this.methods,
       dispatch,
+      isReadOnly: (method) => PASSIVE_READ_METHODS.has(method),
       signal: ctx.signal,
       budget: {
         timeoutMs: args.timeout_ms ?? TOWER_EXEC_DEFAULT_TIMEOUT_MS,

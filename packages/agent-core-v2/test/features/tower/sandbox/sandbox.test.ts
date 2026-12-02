@@ -287,12 +287,82 @@ describe('runTowerSandbox', () => {
     }
   });
 
+  it('refuses long sleeps that wait on background agents instead of clamping them', async () => {
+    vi.useFakeTimers();
+    try {
+      const result = await runTowerSandbox(makeOptions('await sleep(30_000); return 1;', {
+        budget: { timeoutMs: 60_000, syncTimeoutMs: 100, maxOutputChars: 500 },
+      }));
+      expect(result.isError).toBe(true);
+      expect(result.errorMessage).toContain('cannot wait on background agents');
+      expect(result.errorMessage).toContain('inbox wake');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds cumulative idle sleep without progress and resets the window on tower actions', async () => {
+    vi.useFakeTimers();
+    try {
+      const isReadOnly = (method: string): boolean => method === 'status';
+      const idle = runTowerSandbox(makeOptions(
+        'for (let i = 0; i < 4; i++) await sleep(4_000); return 1;',
+        {
+          isReadOnly,
+          budget: { timeoutMs: 60_000, syncTimeoutMs: 100, maxOutputChars: 500 },
+        },
+      ));
+      await vi.advanceTimersByTimeAsync(13_000);
+      const idleResult = await idle;
+      expect(idleResult.isError).toBe(true);
+      expect(idleResult.errorMessage).toContain('cumulative idle sleep');
+
+      const progressing = runTowerSandbox(makeOptions(
+        'for (let i = 0; i < 4; i++) { await sleep(4_000); await tower.echo(1); } return 1;',
+        {
+          isReadOnly,
+          budget: { timeoutMs: 60_000, syncTimeoutMs: 100, maxOutputChars: 500 },
+        },
+      ));
+      await vi.advanceTimersByTimeAsync(17_000);
+      const progressResult = await progressing;
+      expect(progressResult.isError).toBe(false);
+      expect(progressResult.returnValue).toBe('1');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('appends a non-fatal advisory when the same passive read is polled without progress', async () => {
+    const options = {
+      methods: ['status', 'echo'],
+      isReadOnly: (method: string): boolean => method === 'status',
+      budget: { timeoutMs: 500, syncTimeoutMs: 100, maxOutputChars: 500 },
+    };
+    const polled = await runTowerSandbox(makeOptions(
+      'const out = []; for (let i = 0; i < 5; i++) out.push((await tower.status({ i })).method); console.log(out.length); return 1;',
+      options,
+    ));
+    expect(polled.isError).toBe(false);
+    expect(polled.returnValue).toBe('1');
+    expect(polled.stdout).toContain('5');
+    expect(polled.stdout).toContain('should not poll for background agents');
+
+    const withProgress = await runTowerSandbox(makeOptions(
+      'for (let i = 0; i < 5; i++) { await tower.status({ i }); await tower.echo(1); } return 1;',
+      options,
+    ));
+    expect(withProgress.isError).toBe(false);
+    expect(withProgress.stdout).not.toContain('should not poll');
+  });
+
   it('closes host dispatch on script errors so sleep cleanup continuations cannot run afterward', async () => {
     vi.useFakeTimers();
     try {
       const dispatch = vi.fn(async () => JSON.stringify({ ok: true }));
       const result = await runTowerSandbox(makeOptions(
-        "void sleep(60_000).catch(() => tower.echo('late')).catch(() => {}); throw new Error('stop');",
+        "void sleep(5_000).catch(() => tower.echo('late')).catch(() => {}); throw new Error('stop');",
         {
           methods: ['echo'],
           dispatch,
@@ -322,7 +392,7 @@ describe('runTowerSandbox', () => {
       markReported = resolve;
     });
     const result = await runTowerSandbox(makeOptions(
-      `void sleep(60_000).catch(async (e) => {
+      `void sleep(5_000).catch(async (e) => {
          let escaped = false;
          try { e.constructor.constructor('return process')(); escaped = true; } catch {}
          await tower.echo({ escaped, message: e.message });
@@ -376,7 +446,7 @@ describe('runTowerSandbox', () => {
     });
     let release!: () => void;
     const pending = runTowerSandbox(makeOptions(
-      'void sleep(60_000).catch(() => tower.echo(1)); return 1;',
+      'void sleep(5_000).catch(() => tower.echo(1)); return 1;',
       {
         budget: { timeoutMs: 100_000, syncTimeoutMs: 100, maxOutputChars: 500 },
         dispatch: async () => {

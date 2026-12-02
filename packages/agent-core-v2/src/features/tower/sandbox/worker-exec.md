@@ -5,6 +5,7 @@ Run a JavaScript script in the Tower worker sandbox. This is the ONLY tower prot
 - No file system, `process`, `require`, `fetch`, `eval`, or timers other than `sleep(ms)`. Budget: 64 `tower.*` calls per run, 60s default (`timeout_ms` up to 120s).
 - Actions resolve to `{ ok: boolean, output: string, fields }` (check `ok`/`output` instead of catching operational refusals). Read failures and invalid arguments throw.
 - Un-awaited `tower.*` calls are drained before the script completes; still `await` them whenever you need their result or error. Derive mission ids, task texts, and verdicts from your actual assignment and snapshot data.
+- `sleep(ms)` is for short transient retries only (at most 5,000ms per call, 15,000ms cumulative without an intervening tower action). Never poll in a loop waiting for other agents or messages — finish your turn; new inbox messages and completions wake you automatically.
 
 ## Read API (no inbox-ack side effects)
 
