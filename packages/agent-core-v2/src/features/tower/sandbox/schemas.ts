@@ -142,6 +142,12 @@ export const TowerTeardownInputSchema = z
   })
   .strict();
 
+export const TowerStateReadInputSchema = z
+  .object({
+    include_closed: z.boolean().optional(),
+  })
+  .strict();
+
 export const TowerGateReadInputSchema = z
   .object({
     mission_id: z.string().trim().min(1).optional(),

@@ -1055,6 +1055,60 @@ describe('tower status', () => {
     expect(await readStatusSummary()).toContain('Dead workers (1):');
   });
 
+  it('returns open missions and live or relevant roster by default, with include_closed exposing full history', async () => {
+    await initViaTool();
+    const store = new TowerStore(repo);
+    const [openMission] = await store.plan([{ title: 'Open engine', scope: ['src/open/**'] }]);
+    const [closedMission] = await store.plan([{ title: 'Closed engine', scope: ['src/closed/**'] }]);
+    await store.registerAgent({
+      name: 'live-w1',
+      kind: 'worker',
+      agentId: 'agent-live-w1',
+      missionId: openMission!.id,
+      worktree: openMission!.worktree,
+      branch: openMission!.branch,
+      spawnedAt: new Date().toISOString(),
+    });
+    await store.registerAgent({
+      name: 'old-w1',
+      kind: 'worker',
+      agentId: 'agent-old-w1',
+      missionId: closedMission!.id,
+      worktree: closedMission!.worktree,
+      branch: closedMission!.branch,
+      spawnedAt: new Date().toISOString(),
+    });
+    await store.markAgentDied('agent-old-w1', 'failed', 'done long ago');
+    await store.updateMission('tower', closedMission!.id, { status: 'abandoned' }, { silent: true });
+
+    const defaultStatus = await readStatus();
+    if (!defaultStatus.initialized) throw new Error('expected initialized status');
+    expect(defaultStatus.missions.map((m) => m.id)).toEqual([openMission!.id]);
+    expect(defaultStatus.roster.agents.map((a) => a.name)).toEqual(['live-w1']);
+    expect(defaultStatus.missionCounts).toEqual({ total: 2, open: 1, closed: 1 });
+    expect(defaultStatus.rosterCounts).toEqual({ total: 2, shown: 1 });
+    expect(defaultStatus.deathWarnings).toEqual([]);
+
+    const defaultMissions = await readTowerMissions({ cwd: repo, agentId: currentAgentId });
+    expect(defaultMissions.missions.map((m) => m.id)).toEqual([openMission!.id]);
+
+    const fullStatus = await readTowerStatus({
+      active: towerActive,
+      cwd: repo,
+      agentId: currentAgentId,
+      toolExecutor: statusToolExecutor(),
+      concurrency: () => ix.get(ITowerRateLimitService).snapshot(),
+      includeClosed: true,
+    });
+    if (!fullStatus.initialized) throw new Error('expected initialized status');
+    expect(fullStatus.missions.map((m) => m.id)).toEqual([openMission!.id, closedMission!.id]);
+    expect(fullStatus.roster.agents.map((a) => a.name)).toEqual(['live-w1', 'old-w1']);
+
+    const summary = await readStatusSummary();
+    expect(summary).toContain('1 closed mission(s) omitted');
+    expect(summary).toContain('1 historical dead roster entr(ies) omitted');
+  });
+
   it('warns when a reviewer on an open mission dies instead of only checking mission owners', async () => {
     await initViaTool();
     await run(ix.createInstance(TowerPlanOp), {

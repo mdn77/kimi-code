@@ -39,6 +39,7 @@ import {
   TowerReviewInputSchema,
   TowerSendInputSchema,
   TowerSpawnInputSchema,
+  TowerStateReadInputSchema,
   TowerTeardownInputSchema,
 } from './schemas';
 import { TowerMergeOp, TowerRebaseOp } from './ops/integration';
@@ -253,18 +254,22 @@ export class TowerExecTool implements ITowerExecTool {
 
   private async read(method: ReadMethod, input: unknown): Promise<unknown> {
     if (method === 'status') {
+      const options = parseTowerInput(method, TowerStateReadInputSchema, input);
       return readTowerStatus({
         active: this.isWorker ? true : this.tower.isActive,
         cwd: this.sessionContext.cwd,
         agentId: this.scopeContext.agentId,
         toolExecutor: this.toolExecutor,
         concurrency: () => this.rateLimit.snapshot(),
+        includeClosed: options.include_closed,
       });
     }
     if (method === 'missions') {
+      const options = parseTowerInput(method, TowerStateReadInputSchema, input);
       return readTowerMissions({
         cwd: this.sessionContext.cwd,
         agentId: this.scopeContext.agentId,
+        includeClosed: options.include_closed,
       });
     }
     if (method === 'gate') {

@@ -6,9 +6,11 @@ import {
   TOWER_GIT_CONCURRENCY,
   TowerProtocolError,
   TowerStore,
+  type TowerMission,
   type TowerMissionGateBlock,
   type TowerMissionGateResult,
   type TowerReviewBinding,
+  type TowerRosterEntry,
   type TowerState,
 } from '#/features/tower/protocol/index';
 
@@ -23,21 +25,54 @@ export interface TowerStatusConcurrency {
   readonly blockedUntil: number | null;
 }
 
+const isOpen = (mission: TowerMission): boolean =>
+  mission.status !== 'merged' && mission.status !== 'abandoned';
+
 export interface TowerStateView {
   readonly base: TowerState['base'];
   readonly mode: TowerState['mode'];
   readonly recoveredAt?: string;
   readonly missions: TowerState['missions'];
   readonly roster: TowerState['roster'];
+  readonly missionCounts: {
+    readonly total: number;
+    readonly open: number;
+    readonly closed: number;
+  };
+  readonly rosterCounts: {
+    readonly total: number;
+    readonly shown: number;
+  };
 }
 
-function towerStateView(state: TowerState): TowerStateView {
+function towerStateView(state: TowerState, includeClosed = false): TowerStateView {
+  const openMissions = state.missions.filter(isOpen);
+  const openIds = new Set(openMissions.map((mission) => mission.id));
+  const openBranches = new Set(openMissions.map((mission) => mission.branch));
+  const owners = new Set(openMissions.map((mission) => mission.owner));
+  const agents = includeClosed
+    ? state.roster.agents
+    : state.roster.agents.filter(
+        (agent) =>
+          agent.diedAt === undefined ||
+          (agent.missionId !== undefined && openIds.has(agent.missionId)) ||
+          (agent.reviewMissionId !== undefined && openIds.has(agent.reviewMissionId)) ||
+          owners.has(agent.name) ||
+          (agent.branch !== undefined && openBranches.has(agent.branch)) ||
+          (agent.reviewTarget !== undefined && openBranches.has(agent.reviewTarget)),
+      );
   return {
     base: state.base,
     mode: state.mode,
     ...(state.recoveredAt === undefined ? {} : { recoveredAt: state.recoveredAt }),
-    missions: state.missions,
-    roster: state.roster,
+    missions: includeClosed ? state.missions : openMissions,
+    roster: { agents },
+    missionCounts: {
+      total: state.missions.length,
+      open: openMissions.length,
+      closed: state.missions.length - openMissions.length,
+    },
+    rosterCounts: { total: state.roster.agents.length, shown: agents.length },
   };
 }
 
@@ -90,6 +125,7 @@ export interface ReadTowerStatusInput {
   readonly agentId: string;
   readonly toolExecutor: IAgentToolExecutorService;
   readonly concurrency: () => TowerStatusConcurrency;
+  readonly includeClosed?: boolean;
 }
 
 export async function readTowerStatus(input: ReadTowerStatusInput): Promise<TowerStatus> {
@@ -101,9 +137,7 @@ export async function readTowerStatus(input: ReadTowerStatusInput): Promise<Towe
 
   const state = await store.load();
   const caller = callerName(input.agentId, store, state);
-  const pending = state.missions.filter(
-    (mission) => mission.status !== 'merged' && mission.status !== 'abandoned',
-  );
+  const pending = state.missions.filter(isOpen);
   const activeAgentIds =
     pending.length > 0 && input.agentId === 'main'
       ? runningTowerAgentIds(input.toolExecutor)
@@ -136,7 +170,7 @@ export async function readTowerStatus(input: ReadTowerStatusInput): Promise<Towe
   const concurrency = input.concurrency();
   const recentActivity = await store.recentLog(RECENT_LOG_LINES);
   return {
-    ...towerStateView(state),
+    ...towerStateView(state, input.includeClosed),
     active: input.active,
     initialized: true,
     caller,
@@ -151,11 +185,12 @@ export async function readTowerStatus(input: ReadTowerStatusInput): Promise<Towe
 export async function readTowerMissions(input: {
   readonly cwd: string;
   readonly agentId: string;
+  readonly includeClosed?: boolean;
 }): Promise<TowerStateView & { readonly caller: string }> {
   const store = new TowerStore(resolveTowerRepoRoot(input.cwd));
   const state = await store.load();
   return {
-    ...towerStateView(state),
+    ...towerStateView(state, input.includeClosed),
     caller: callerName(input.agentId, store, state),
   };
 }
@@ -172,9 +207,7 @@ export async function readTowerGate(input: ReadTowerGateInput): Promise<GateEntr
   const store = new TowerStore(resolveTowerRepoRoot(input.cwd));
   const state = await store.load();
   const activeAgentIds = runningTowerAgentIds(input.toolExecutor);
-  const pending = state.missions.filter(
-    (mission) => mission.status !== 'merged' && mission.status !== 'abandoned',
-  );
+  const pending = state.missions.filter(isOpen);
   if (input.missionId !== undefined) {
     const mission = pending.find((entry) => entry.id === input.missionId);
     if (mission === undefined) {
@@ -193,18 +226,34 @@ export async function readTowerGate(input: ReadTowerGateInput): Promise<GateEntr
   }));
 }
 
-export function towerDeathWarnings(state: TowerStateView): readonly TowerDeathWarning[] {
+export function towerDeathWarnings(
+  state: Pick<TowerStateView, 'missions' | 'roster'>,
+): readonly TowerDeathWarning[] {
+  const deadWorkers = new Map<string, TowerRosterEntry>();
+  const deadReviewers = new Map<string, TowerRosterEntry[]>();
+  const legacyDeadReviewers = new Map<string, TowerRosterEntry[]>();
+  for (const agent of state.roster.agents) {
+    if (agent.diedAt === undefined) continue;
+    if (agent.kind !== 'reviewer') {
+      deadWorkers.set(agent.name, agent);
+      continue;
+    }
+    const targetMap = agent.reviewMissionId !== undefined ? deadReviewers : legacyDeadReviewers;
+    const key = agent.reviewMissionId ?? agent.reviewTarget;
+    if (key === undefined) continue;
+    const bucket = targetMap.get(key) ?? [];
+    bucket.push(agent);
+    targetMap.set(key, bucket);
+  }
   const warnings: TowerDeathWarning[] = [];
   for (const mission of state.missions) {
-    if (mission.status === 'merged' || mission.status === 'abandoned') continue;
-    const dead = state.roster.agents.filter(
-      (agent) =>
-        agent.diedAt !== undefined &&
-        (agent.kind === 'reviewer'
-          ? agent.reviewMissionId === mission.id ||
-            (agent.reviewMissionId === undefined && agent.reviewTarget === mission.branch)
-          : mission.owner !== undefined && agent.name === mission.owner),
-    );
+    if (!isOpen(mission)) continue;
+    const owner = mission.owner === undefined ? undefined : deadWorkers.get(mission.owner);
+    const dead = [
+      ...(owner === undefined ? [] : [owner]),
+      ...(deadReviewers.get(mission.id) ?? []),
+      ...(legacyDeadReviewers.get(mission.branch) ?? []),
+    ];
     for (const entry of dead) {
       if (entry.diedAt === undefined) continue;
       const deathStatus = entry.deathStatus ?? 'unknown';
@@ -259,10 +308,20 @@ export async function readTowerStatusSummary(input: ReadTowerStatusInput): Promi
     ...summaryRecoveredAt(status),
     'Missions:',
     ...summaryMissions(status),
+    ...(status.missions.length < status.missionCounts.total
+      ? [
+          `  (${String(status.missionCounts.closed)} closed mission(s) omitted — pass include_closed: true for full history)`,
+        ]
+      : []),
     ...summaryAwaitingSpawn(status),
     ...summaryDeathWarnings(status.deathWarnings),
     'Roster:',
     ...summaryRoster(status),
+    ...(status.rosterCounts.shown < status.rosterCounts.total
+      ? [
+          `  (${String(status.rosterCounts.total - status.rosterCounts.shown)} historical dead roster entr(ies) omitted — pass include_closed: true for full history)`,
+        ]
+      : []),
     'Review gate:',
     ...summaryGate(status.gate),
     `Inbox: ${String(status.inbox.unread)} unread / ${String(status.inbox.total)} total message(s)`,

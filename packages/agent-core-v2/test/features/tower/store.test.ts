@@ -1120,6 +1120,20 @@ describe('inbox read tracking', () => {
     );
   });
 
+  it('refreshes cached inbox items when a message file is rewritten or removed', async () => {
+    const file = await store.send('w1', { to: 'tower', subject: 'first', body: 'one' });
+    expect((await store.readInbox('tower', 10)).map((item) => item.subject)).toEqual(['first']);
+
+    const abs = store.abs(file);
+    const info = await stat(abs);
+    await writeFile(abs, (await readFile(abs, 'utf8')).replace('first', 'updated'));
+    await utimes(abs, info.atime, new Date(info.mtimeMs + 1000));
+    expect((await store.readInbox('tower', 10)).map((item) => item.subject)).toEqual(['updated']);
+
+    await rm(abs);
+    expect(await store.readInbox('tower', 10)).toEqual([]);
+  });
+
   it('refuses a worker completion while unread inbox messages wait and names the count', async () => {
     const mission = await seedOwnedMission();
     await store.registerAgent(

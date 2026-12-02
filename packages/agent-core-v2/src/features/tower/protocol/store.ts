@@ -47,6 +47,7 @@ import {
   worktreeRemove,
   type GitOptions,
 } from './git';
+import { readMarkdownDirCached } from './inboxCache';
 import { evaluateMissionGate, rebaseWaiversOf } from './missionGate';
 import type { TowerMissionGateResult, TowerMissionGitObservations } from './missionGate';
 import {
@@ -1550,9 +1551,10 @@ export class TowerStore {
     inboxItems?: readonly TowerInboxItem[],
   ): Promise<void> {
     const items = inboxItems ?? (await this.listInboxItems());
+    const reader = this.inboxReader(state, callerName);
     const unread = items.filter(
       (item) =>
-        this.inboxItemVisibleTo(callerName, item) && this.isInboxItemUnread(state, callerName, item),
+        this.inboxItemVisibleTo(callerName, item) && this.isInboxItemUnread(reader, item),
     );
     if (unread.length === 0) return;
     throw new TowerProtocolError(
@@ -1942,11 +1944,12 @@ export class TowerStore {
     callerName: string,
   ): Promise<{ readonly unread: number; readonly total: number }> {
     const state = await this.load();
+    const reader = this.inboxReader(state, callerName);
     const items = (await this.listInboxItems()).filter((item) =>
       this.inboxItemVisibleTo(callerName, item),
     );
     return {
-      unread: items.filter((item) => this.isInboxItemUnread(state, callerName, item)).length,
+      unread: items.filter((item) => this.isInboxItemUnread(reader, item)).length,
       total: items.length,
     };
   }
@@ -1983,70 +1986,61 @@ export class TowerStore {
     state: TowerState,
     callerName: string,
   ): Promise<TowerInboxItem[]> {
+    const reader = this.inboxReader(state, callerName);
     return (await this.listInboxItems()).filter(
       (item) =>
-        this.inboxItemVisibleTo(callerName, item) && this.isInboxItemUnread(state, callerName, item),
+        this.inboxItemVisibleTo(callerName, item) && this.isInboxItemUnread(reader, item),
     );
   }
 
-  private isInboxItemUnread(
+  private inboxReader(
     state: TowerState,
     callerName: string,
+  ): { readonly ackIds: ReadonlySet<string>; readonly since?: string } {
+    if (callerName === TOWER_NAME) return { ackIds: new Set(state.inboxAckIds) };
+    const entry = this.findAgent(state, callerName);
+    return {
+      ackIds: new Set(entry?.inboxAckIds),
+      since: entry?.lastInboxReadAt ?? entry?.spawnedAt,
+    };
+  }
+
+  private isInboxItemUnread(
+    reader: { readonly ackIds: ReadonlySet<string>; readonly since?: string },
     item: TowerInboxItem,
   ): boolean {
-    const entry = callerName === TOWER_NAME ? undefined : this.findAgent(state, callerName);
-    const ackIds = callerName === TOWER_NAME ? state.inboxAckIds : entry?.inboxAckIds;
-    if (ackIds?.includes(item.messageId) === true) return false;
-    if (callerName === TOWER_NAME) return true;
-    const since = entry?.lastInboxReadAt ?? entry?.spawnedAt;
-    return since === undefined || item.sentAt > since;
+    if (reader.ackIds.has(item.messageId)) return false;
+    return reader.since === undefined || item.sentAt > reader.since;
   }
 
   private async listInboxItems(): Promise<TowerInboxItem[]> {
     return (await this.listInboxSnapshot()).items;
   }
 
-  private async listInboxSnapshot(): Promise<{
+  private listInboxSnapshot(): Promise<{
     readonly items: TowerInboxItem[];
     readonly files: readonly string[];
   }> {
-    let files: string[];
-    try {
-      files = await readdir(this.abs(INBOX_DIR));
-    } catch {
-      return { items: [], files: [] };
-    }
-    const candidates = files.filter((file) => file.endsWith('.md'));
-    const loaded = await mapWithConcurrency(
-      candidates,
-      TOWER_FILE_IO_CONCURRENCY,
-      async (file): Promise<TowerInboxItem | undefined> => {
-        const rel = join(INBOX_DIR, file);
-        let text: string;
-        try {
-          text = await readFile(this.abs(rel), 'utf8');
-        } catch {
-          return undefined;
-        }
-        const { fields, body } = parseFrontmatter(text);
-        if (fields['type'] !== 'inbox') return undefined;
-        return {
-          messageId: fields['message_id'] ?? rel,
-          file: rel,
-          from: fields['from'] ?? 'unknown',
-          to: fields['to'] ?? '',
-          subject: fields['subject'] ?? '',
-          sentAt: fields['sent_at'] ?? '',
-          scope: fields['scope'],
-          action: fields['action'],
-          consentRef: fields['consent_ref'],
-          body,
-        };
-      },
-    );
-    const items = loaded.filter((item): item is TowerInboxItem => item !== undefined);
-    items.sort((a, b) => b.sentAt.localeCompare(a.sentAt) || a.file.localeCompare(b.file));
-    return { items, files: candidates.toSorted() };
+    return readMarkdownDirCached(this.abs(INBOX_DIR), (file, text) => {
+      const rel = join(INBOX_DIR, file);
+      const { fields, body } = parseFrontmatter(text);
+      if (fields['type'] !== 'inbox') return undefined;
+      return {
+        messageId: fields['message_id'] ?? rel,
+        file: rel,
+        from: fields['from'] ?? 'unknown',
+        to: fields['to'] ?? '',
+        subject: fields['subject'] ?? '',
+        sentAt: fields['sent_at'] ?? '',
+        scope: fields['scope'],
+        action: fields['action'],
+        consentRef: fields['consent_ref'],
+        body,
+      };
+    }).then(({ items, files }) => ({
+      items: items.toSorted((a, b) => b.sentAt.localeCompare(a.sentAt) || a.file.localeCompare(b.file)),
+      files,
+    }));
   }
 
   async fileFinding(callerName: string, input: TowerFindingInput): Promise<string> {
