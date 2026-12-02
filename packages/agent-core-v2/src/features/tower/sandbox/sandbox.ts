@@ -133,7 +133,8 @@ const BOOTSTRAP = `
         await Promise.allSettled([...pendingOps]);
       }
     },
-    configurable: true,
+    writable: false,
+    configurable: false,
   });
 })()
 `;
@@ -320,7 +321,12 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
         ? undefined
         : await Promise.race([
             Promise.resolve(
-              formatReturnValue(context, value, budget.syncTimeoutMs),
+              formatInSandbox(
+                context,
+                value,
+                "typeof __sandboxValue === 'string' ? __sandboxValue : (JSON.stringify(__sandboxValue, null, 2) ?? String(__sandboxValue))",
+                budget.syncTimeoutMs,
+              ),
             ),
             interruptedPromise,
           ]);
@@ -336,7 +342,21 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
       truncated: truncated || stdout.truncated || (clippedReturn?.truncated ?? false),
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    let message: string;
+    if (error instanceof Error) {
+      message = error.message;
+    } else {
+      try {
+        message = formatInSandbox(
+          context,
+          error,
+          "__sandboxValue && typeof __sandboxValue.message === 'string' ? __sandboxValue.message : String(__sandboxValue)",
+          budget.syncTimeoutMs,
+        );
+      } catch {
+        message = 'tower exec failed with an unformattable thrown value';
+      }
+    }
     if (interruptedReason === undefined) {
       interruptedReason = message;
       onInterrupt(message);
@@ -356,21 +376,19 @@ export async function runTowerSandbox(options: RunTowerSandboxOptions): Promise<
     signal.removeEventListener('abort', onAbort);
     for (const cancel of pendingSleeps) cancel();
     pendingSleeps.clear();
-    delete context['__drainTowerOps'];
   }
 }
 
-function formatReturnValue(
+function formatInSandbox(
   context: ReturnType<typeof createContext>,
   value: unknown,
+  expression: string,
   syncTimeoutMs: number,
-): string | undefined {
-  context['__returnValue'] = value;
+): string {
+  context['__sandboxValue'] = value;
   try {
-    return new Script(
-      "typeof __returnValue === 'string' ? __returnValue : (JSON.stringify(__returnValue, null, 2) ?? String(__returnValue))",
-    ).runInContext(context, { timeout: syncTimeoutMs }) as string;
+    return new Script(expression).runInContext(context, { timeout: syncTimeoutMs }) as string;
   } finally {
-    delete context['__returnValue'];
+    delete context['__sandboxValue'];
   }
 }

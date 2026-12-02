@@ -403,6 +403,62 @@ describe('runTowerSandbox', () => {
     expect(events).toEqual(['echo:end']);
   });
 
+  it('does not let sandbox code replace the drain hook to smuggle unfinished work', async () => {
+    let release!: () => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const pending = runTowerSandbox(makeOptions(
+      `try { Object.defineProperty(globalThis, '__drainTowerOps', { value: async () => {} }); } catch {}
+       void tower.echo('pending');
+       return 1;`,
+      {
+        methods: ['echo'],
+        budget: { timeoutMs: 100_000, syncTimeoutMs: 100, maxOutputChars: 500 },
+        dispatch: async () => {
+          markStarted();
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          return JSON.stringify({ ok: true });
+        },
+      },
+    ));
+    await started;
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    release();
+    const result = await pending;
+    expect(result.isError).toBe(false);
+    expect(result.returnValue).toBe('1');
+  });
+
+  it('formats thrown objects inside a timed VM script instead of coercing on the host', async () => {
+    const onInterrupt = vi.fn();
+    const looping = await runTowerSandbox(makeOptions(
+      'throw { toString() { while (true) {} } };',
+      {
+        onInterrupt,
+        budget: { timeoutMs: 2_000, syncTimeoutMs: 100, maxOutputChars: 500 },
+      },
+    ));
+    expect(looping.isError).toBe(true);
+    expect(looping.errorMessage).toBe('tower exec failed with an unformattable thrown value');
+    expect(onInterrupt).toHaveBeenCalledWith('tower exec failed with an unformattable thrown value');
+
+    const custom = await runTowerSandbox(makeOptions(
+      "throw { toString() { return 'custom failure'; } };",
+      { budget: { timeoutMs: 500, syncTimeoutMs: 100, maxOutputChars: 500 } },
+    ));
+    expect(custom.isError).toBe(true);
+    expect(custom.errorMessage).toBe('custom failure');
+  });
+
   it('drains chained un-awaited tower calls to a fixed point before returning', async () => {
     const events: string[] = [];
     let releaseBoom!: () => void;
